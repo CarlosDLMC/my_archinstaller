@@ -26,6 +26,9 @@ case "${1:-}" in
         pidof -q hyprlock || exit 0
         if armed; then
             rm -f "$STATE"
+            # Stop herdr first so it saves session.json. If logind kills the
+            # panes instead, herdr sees its last pane die and deletes the session.
+            timeout 5 herdr server stop >/dev/null 2>&1 || true
             systemctl poweroff
         else
             touch "$STATE"
