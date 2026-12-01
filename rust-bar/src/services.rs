@@ -165,9 +165,15 @@ pub struct Wifi {
     pub connected: bool,
     pub ssid: String,
     pub signal: i64,
+    /// A wired (ethernet) device is connected. The strip shows the cable
+    /// instead of the radio then: with the cable in, the radio is switched off
+    /// (NetworkManager dispatcher 70-wifi-wired-toggle), so the Wi-Fi state
+    /// alone would read as offline.
+    pub wired: bool,
     pub pulse: crate::anim::Pulse,
     /// Asked for again while a status read ran: one more when it ends.
     again: bool,
+    wired_again: bool,
 }
 
 /// dunst's pause state over the session bus (dnd_connect).
@@ -989,6 +995,7 @@ pub fn wifi_refresh(app: &mut App) {
 /// the card's connect finishing, is not dropped. The `*` line is picked
 /// here, not by `grep '^\*' | head -1`: one process per read instead of four.
 fn wifi_status(app: &mut App) {
+    wired_status(app);
     if app.is_running("wifi-current") {
         app.svc.wifi.again = true;
         return;
@@ -1017,6 +1024,26 @@ fn wifi_status(app: &mut App) {
         }
         if std::mem::take(&mut app.svc.wifi.again) {
             wifi_status(app);
+        }
+    });
+}
+
+/// Whether any ethernet device is connected (`nmcli device`'s
+/// `ethernet:connected` line). Runs alongside every Wi-Fi read, on the same
+/// nmcli monitor trigger, with the same run-once-more-if-asked-meanwhile rule.
+fn wired_status(app: &mut App) {
+    if app.is_running("wired-current") {
+        app.svc.wifi.wired_again = true;
+        return;
+    }
+    app.spawn("wired-current", &["nmcli", "-t", "-f", "TYPE,STATE", "device"], |app, d| {
+        let wired = d.stdout.lines().any(|l| l.trim() == "ethernet:connected");
+        if wired != app.svc.wifi.wired {
+            app.svc.wifi.wired = wired;
+            app.mark_strips_dirty();
+        }
+        if std::mem::take(&mut app.svc.wifi.wired_again) {
+            wired_status(app);
         }
     });
 }

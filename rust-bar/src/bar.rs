@@ -369,7 +369,7 @@ pub fn draw(scene: &mut Scene, fonts: &mut Fonts, theme: &Theme, svc: &Services,
             }
             Slot::Wifi => {
                 let line = p.line(wifi_icon(svc), true, FONT_SIZE + 4.0);
-                let c = if svc.wifi.connected { theme.col_white } else { theme.col_grey };
+                let c = if svc.wifi.connected || svc.wifi.wired { theme.col_white } else { theme.col_grey };
                 // Blinks 1 -> .35 -> 1 (450 ms each, InOutQuad) while this
                 // bar's connect runs.
                 let (o, running) = if ctx.wifi_pulse { svc.wifi.pulse.value(p.now, 0.35, 450, crate::anim::Easing::InOutQuad) } else { (1.0, false) };
@@ -453,8 +453,15 @@ fn battery_text(svc: &Services) -> String {
     format!("{icon} {}%", b.level)
 }
 
+/// The cable (nf-md-cable_data) while wired, else the Wi-Fi radio's state.
 fn wifi_icon(svc: &Services) -> &'static str {
-    if svc.wifi.connected { "\u{f05a9}" } else { "\u{f05aa}" }
+    if svc.wifi.wired {
+        "\u{f1394}"
+    } else if svc.wifi.connected {
+        "\u{f05a9}"
+    } else {
+        "\u{f05aa}"
+    }
 }
 
 /// The wider of the two VPN glyphs' bounding-box (ink) widths, rounded up.
