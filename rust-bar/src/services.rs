@@ -1041,6 +1041,7 @@ fn wired_status(app: &mut App) {
         if wired != app.svc.wifi.wired {
             app.svc.wifi.wired = wired;
             app.mark_strips_dirty();
+            app.mark_card_dirty(&[CardKind::Wifi, CardKind::Network]);
         }
         if std::mem::take(&mut app.svc.wifi.wired_again) {
             wired_status(app);

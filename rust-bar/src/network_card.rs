@@ -274,7 +274,9 @@ fn apply_status(app: &mut App, out: &str) {
     redraw(app);
 }
 
-/// refresh(): the status, connectivity / radio / active profile.
+/// refresh(): the status, connectivity / radio / active profile. The
+/// profile the DNS keys change: the wired one while a cable is connected
+/// (the radio is off then), else the Wi-Fi one.
 fn refresh(app: &mut App) {
     if !is_open(app) {
         return;
@@ -282,7 +284,8 @@ fn refresh(app: &mut App) {
     run_status(app);
     let cmd = "printf 'connectivity\\t%s\\n' \"$(nmcli -t -f CONNECTIVITY general 2>/dev/null)\"; \
                printf 'radio\\t%s\\n' \"$(nmcli -t -f WIFI radio 2>/dev/null)\"; \
-               printf 'active\\t%s\\n' \"$(nmcli -t -f NAME,TYPE connection show --active 2>/dev/null | grep ':802-11-wireless$' | head -1 | sed 's/:802-11-wireless$//')\"";
+               a=$(nmcli -t -f NAME,TYPE connection show --active 2>/dev/null); \
+               printf 'active\\t%s\\n' \"$({ printf '%s\\n' \"$a\" | grep ':802-3-ethernet$'; printf '%s\\n' \"$a\" | grep ':802-11-wireless$'; } | head -1 | sed 's/:802-[^:]*$//')\"";
     app.spawn("net-general", &["sh", "-c", cmd], |app, d| {
         let n = &mut app.svc.net;
         for (k, v) in d.stdout.lines().filter_map(|l| l.split_once('\t')) {
@@ -506,7 +509,10 @@ fn line_h(fonts: &mut Fonts, size: f32, bold: bool) -> f32 {
     fonts.layout("Н", theme::bar_font(bold), size, 0.0).height()
 }
 
-fn blocks(fonts: &mut Fonts, n: &NetPanel, cw: f32) -> Vec<(Block, f32)> {
+/// `wired`: an ethernet device is connected (svc.wifi.wired). The header and
+/// the КАНАЛ plate then describe the cable, not the radio, which is off
+/// meanwhile (70-wifi-wired-toggle).
+fn blocks(fonts: &mut Fonts, n: &NetPanel, cw: f32, wired: bool) -> Vec<(Block, f32)> {
     let iw = cw - 20.0;
     let cap = caption(fonts, "Н").height();
     let mut out = vec![(Block::Header, btn_h())];
@@ -517,7 +523,7 @@ fn blocks(fonts: &mut Fonts, n: &NetPanel, cw: f32) -> Vec<(Block, f32)> {
     }
     match n.view {
         View::Info => {
-            let gauge = if n.num("signal_pct").is_nan() { 0.0 } else { 12.0 + 6.0 };
+            let gauge = if wired || n.num("signal_pct").is_nan() { 0.0 } else { 12.0 + 6.0 };
             out.push((Block::Channel, cap + 6.0 + gauge + info_grid_height(fonts, 1) + 20.0));
             out.push((Block::Connection, cap + 6.0 + info_grid_height(fonts, 3) + 20.0));
             out.push((Block::Traffic, cap + 6.0 + info_grid_height(fonts, 3) + 20.0));
@@ -568,7 +574,7 @@ fn qr_cell(n: &NetPanel) -> f32 {
 }
 
 pub fn content_height(fonts: &mut Fonts, svc: &Services, w: f32) -> f32 {
-    let bl = blocks(fonts, &svc.net, w - 16.0);
+    let bl = blocks(fonts, &svc.net, w - 16.0, svc.wifi.wired);
     bl.iter().map(|b| b.1).sum::<f32>() + 8.0 * (bl.len() as f32 - 1.0)
 }
 
@@ -609,19 +615,23 @@ pub fn draw(ui: &mut Ui, w: f32, svc: &Services, top: f32) {
     }
     gauge_follows(ui, n);
     let mut y = top;
-    for (block, h) in blocks(ui.fonts, n, cw) {
+    let wired = svc.wifi.wired;
+    for (block, h) in blocks(ui.fonts, n, cw, wired) {
         match block {
             Block::Header => {
                 // The radio key, the SSID, the QR and speed-test keys.
+                // No radio key while wired: the radio follows the cable.
                 let icon = if n.radio_on { "\u{f0928}" } else { "\u{f092e}" };
-                let rw = ui.console_button_width(BTN_FONT, icon, "", 0.0);
-                ui.console_button_ex(RADIO, x0, y, rw, BTN_FONT, icon, t.col_grey, "", n.radio_on, !n.busy.is_empty(), true);
+                let rw = if wired { -10.0 } else { ui.console_button_width(BTN_FONT, icon, "", 0.0) };
+                if !wired {
+                    ui.console_button_ex(RADIO, x0, y, rw, BTN_FONT, icon, t.col_grey, "", n.radio_on, !n.busy.is_empty(), true);
+                }
                 let kw = ui.console_button_width(BTN_FONT, "\u{f0432}", "", 0.0);
                 let actions_x = x0 + cw - (2.0 * kw + 6.0);
                 let sx = x0 + rw + 10.0;
-                let ssid = n.field("ssid", "НЕТ ПОДКЛЮЧЕНИЯ");
+                let ssid = if wired { "ПОДКЛЮЧЕНО ПО КАБЕЛЮ".to_string() } else { n.field("ssid", "НЕТ ПОДКЛЮЧЕНИЯ") };
                 let line = elide_middle(ui.fonts, &ssid, LABEL + 1.0, true, actions_x - 10.0 - sx);
-                ui.text(&line, sx, y + ac(bh, line.height()), if n.radio_on { t.col_white } else { t.col_grey }, TextStyle::Normal);
+                ui.text(&line, sx, y + ac(bh, line.height()), if n.radio_on || wired { t.col_white } else { t.col_grey }, TextStyle::Normal);
                 ui.console_button_sized(QR, actions_x, y, kw, BTN_FONT, "\u{f0432}", t.col_grey, "", n.view == View::Qr);
                 ui.console_button_sized(SPEED, actions_x + kw + 6.0, y, kw, BTN_FONT, "\u{f04c5}", t.col_grey, "", n.view == View::Speed);
             }
@@ -643,6 +653,18 @@ pub fn draw(ui: &mut Ui, w: f32, svc: &Services, top: f32) {
                 ui.card.tint_alert = true;
                 ui.console_button_sized(PORTAL, ix, cy, bw, BTN_FONT, "\u{f059f}", t.col_grey, label, true);
                 ui.card.tint_alert = false;
+            }
+            Block::Channel if wired => {
+                // The cable's link: what the NIC negotiated. The script gives
+                // speed and duplex only while the default route is the cable
+                // (not under a VPN): a dash then.
+                plate(ui, x0, y, cw, h);
+                let cap = caption(ui.fonts, "КАБЕЛЬ");
+                ui.text(&cap, ix, y + 10.0, t.col_dim, TextStyle::Normal);
+                let speed = n.num("speed");
+                let speed = if speed.is_nan() || speed <= 0.0 { "—".to_string() } else { format!("{} Мбит/с", js_num(speed)) };
+                let rows: [Vec<GridPair>; 1] = [vec![("СКОРОСТЬ", speed, t.col_white), ("ДУПЛЕКС", n.field("duplex", "—"), t.col_white)]];
+                info_grid_of(ui, GRID_CHANNEL, ix, y + 10.0 + cap.height() + 6.0, iw, &rows);
             }
             Block::Channel => {
                 plate(ui, x0, y, cw, h);

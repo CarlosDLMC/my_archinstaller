@@ -378,7 +378,13 @@ pub fn card_width(fonts: &mut crate::text::Fonts, svc: &Services) -> f32 {
         }
     }
     let w = fonts.bounding_width(&longest, theme::bar_font(true), FONT_SIZE - 1.0);
-    300f32.max(600f32.min(w.ceil() + 170.0))
+    let w = 300f32.max(600f32.min(w.ceil() + 170.0));
+    if wired_view(svc) {
+        // The note is the widest line then; 8 px either side, as drawn.
+        let note = fonts.layout(WIRED_NOTE, theme::bar_font(false), FONT_SIZE - 4.0, 0.0).width;
+        return w.max((note + 16.0 + 8.0).ceil());
+    }
+    w
 }
 
 struct M {
@@ -392,7 +398,7 @@ struct M {
 fn metrics(fonts: &mut crate::text::Fonts, svc: &Services) -> M {
     let name = fonts.layout("Н", theme::bar_font(true), FONT_SIZE - 2.0, 0.0).height();
     let btn = ((FONT_SIZE - 6.0) * 2.1).round();
-    let disc = svc.wifi.connected && !svc.wifi_card.password_mode;
+    let disc = svc.wifi.connected && !svc.wifi_card.password_mode && !wired_view(svc);
     M {
         head: name.max(if disc { btn } else { 0.0 }),
         btn,
@@ -402,6 +408,15 @@ fn metrics(fonts: &mut crate::text::Fonts, svc: &Services) -> M {
     }
 }
 
+/// The card shows the cable instead of the radio: a wired link is up (the
+/// radio is off meanwhile, see 70-wifi-wired-toggle) and no connect or
+/// password entry of the card's own is in progress.
+fn wired_view(svc: &Services) -> bool {
+    svc.wifi.wired && !svc.wifi_card.password_mode && !svc.wifi_connecting
+}
+
+const WIRED_NOTE: &str = "Wi-Fi выключен, пока подключён кабель";
+
 fn list_rows(svc: &Services) -> usize {
     (if svc.wifi_card.scanning { 3 } else { 1 }).max(svc.wifi_card.networks.len()).min(8)
 }
@@ -410,6 +425,10 @@ pub fn card_height(fonts: &mut crate::text::Fonts, svc: &Services) -> f32 {
     let m = metrics(fonts, svc);
     let w = &svc.wifi_card;
     let mut parts = vec![m.head];
+    if wired_view(svc) {
+        parts.push(m.note);
+        return (parts.iter().sum::<f32>() + 8.0).ceil() + 28.0;
+    }
     if w.password_mode {
         parts.push(m.cap + 8.0 + 36.0 + 8.0 + m.btn);
     }
@@ -431,23 +450,25 @@ pub fn draw(ui: &mut Ui, w: f32, svc: &Services, busy: bool) {
     let mut y = 12.0 + 8.0;
     // `connecting` is this bar's widget's: its own connect runs.
     let busy = busy && wc.strip == Some(ui.card.strip);
+    let wired = wired_view(svc);
 
     // The link: lamp, caption, name, scan spinner, disconnect.
     let tint = if busy { t.col_alert } else { t.col_accent };
-    crate::cards::lamp_tinted(ui, 0x7100, x0 + 4.0, y + ac(m.head, 10.0), svc.wifi.connected || busy, tint);
-    let cap_text = if busy { "ПОДКЛЮЧЕНИЕ" } else if wc.password_mode { "СЕТЬ" } else { "WI-FI" };
+    crate::cards::lamp_tinted(ui, 0x7100, x0 + 4.0, y + ac(m.head, 10.0), svc.wifi.connected || busy || wired, tint);
+    let cap_text = if busy { "ПОДКЛЮЧЕНИЕ" } else if wc.password_mode { "СЕТЬ" } else if wired { "КАБЕЛЬ" } else { "WI-FI" };
     let cap = ui.fonts.layout(cap_text, theme::bar_font(true), FONT_SIZE - 5.0, 1.0);
     let cx = x0 + 4.0 + 10.0 + 10.0;
     ui.text(&cap, cx, y + ac(m.head, cap.height()), t.col_dim, TextStyle::Normal);
     let font = FONT_SIZE - 6.0;
-    let disc = svc.wifi.connected && !wc.password_mode;
+    let disc = svc.wifi.connected && !wc.password_mode && !wired;
     let disc_w = ui.console_button_width(font, "\u{f0156}", "", 0.0);
     let mut right = x0 + cw;
     if disc {
         ui.console_button_sized(DISCONNECT, right - disc_w, y + ac(m.head, m.btn), disc_w, font, "\u{f0156}", t.col_grey, "", false);
         right -= disc_w + 8.0;
     }
-    if wc.scanning && !wc.password_mode && !busy {
+    let spin = wc.scanning && !wc.password_mode && !busy && !wired;
+    if spin {
         let s = FONT_SIZE - 4.0;
         right -= s;
         crate::pult::spinner(ui, right, y + ac(m.head, s), s, t.col_dim);
@@ -459,6 +480,8 @@ pub fn draw(ui: &mut Ui, w: f32, svc: &Services, busy: bool) {
         format!("{}…", wc.selected_ssid)
     } else if wc.password_mode {
         wc.selected_ssid.clone()
+    } else if wired {
+        "ПОДКЛЮЧЕНО".into()
     } else if svc.wifi.connected {
         svc.wifi.ssid.clone()
     } else {
@@ -466,7 +489,7 @@ pub fn draw(ui: &mut Ui, w: f32, svc: &Services, busy: bool) {
     };
     let color = if busy {
         t.col_alert
-    } else if svc.wifi.connected || wc.password_mode {
+    } else if svc.wifi.connected || wc.password_mode || wired {
         t.col_white
     } else {
         t.col_grey
@@ -474,10 +497,16 @@ pub fn draw(ui: &mut Ui, w: f32, svc: &Services, busy: bool) {
     let nx = cx + cap.width + 10.0;
     let key = theme::bar_font(true);
     let full = ui.fonts.layout(&name, key, FONT_SIZE - 2.0, 0.0);
-    let right_edge = if disc || (wc.scanning && !wc.password_mode && !busy) { right } else { x0 + cw - 8.0 };
+    let right_edge = if disc || spin { right } else { x0 + cw - 8.0 };
     let line = ui.fonts.elide_right(&full, &name, key, right_edge - nx, 0.0);
     ui.text(&line, nx, y + ac(m.head, line.height()), color, TextStyle::Normal);
     y += m.head + 8.0;
+
+    if wired {
+        let l = ui.fonts.layout(WIRED_NOTE, theme::bar_font(false), FONT_SIZE - 4.0, 0.0);
+        ui.text(&l, x0, y, t.col_grey, TextStyle::Normal);
+        return;
+    }
 
     if wc.password_mode {
         let cap = ui.fonts.layout("КОД ДОСТУПА", theme::bar_font(true), FONT_SIZE - 5.0, 1.0);
