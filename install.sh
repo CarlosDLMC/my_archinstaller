@@ -1462,6 +1462,9 @@ echo "${INFO} Enabling ${SKY_BLUE}essential system services...${RESET}" | tee -a
 sleep 1
 execute_script "services.sh"
 
+# Wi-Fi off while a cable is plugged in (see wifi_wired_toggle.sh)
+execute_script "wifi_wired_toggle.sh"
+
 # copy fastfetch config if arch.png is not present. From the dotfiles: the
 # duplicate assets/fastfetch/ it used to read is gone.
 if [ ! -f "$HOME/.config/fastfetch/arch.png" ]; then
