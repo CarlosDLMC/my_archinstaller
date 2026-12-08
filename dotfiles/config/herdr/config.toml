@@ -80,23 +80,23 @@ rows = [
 
 [keys]
 # switch_tab replaced by herdr-goto-tab custom commands below
-focus_pane_left = ["alt+h", "alt+left"]
-focus_pane_down = ["alt+j", "alt+down"]
-focus_pane_up = ["alt+k", "alt+up"]
-focus_pane_right = ["alt+l", "alt+right"]
-new_tab = "alt+t"
+focus_pane_left = ["alt+h", "alt+р", "alt+left"]
+focus_pane_down = ["alt+j", "alt+о", "alt+down"]
+focus_pane_up = ["alt+k", "alt+л", "alt+up"]
+focus_pane_right = ["alt+l", "alt+д", "alt+right"]
+new_tab = ["alt+t", "alt+е"]
 next_tab = ["alt+tab", "ctrl+tab"]
 previous_tab = "ctrl+shift+tab"
-close_tab = "prefix+shift+x"
-close_pane = "alt+x"
-split_vertical = "alt+v"
-split_horizontal = "alt+s"
-zoom = "alt+z"
+close_tab = ["prefix+shift+x", "prefix+shift+ч"]
+close_pane = ["alt+x", "alt+ч"]
+split_vertical = ["alt+v", "alt+м"]
+split_horizontal = ["alt+s", "alt+ы"]
+zoom = ["alt+z", "alt+я"]
 switch_workspace = "alt+1..9"
-previous_workspace = "alt+b"
-new_workspace = ["alt+w", "prefix+shift+n"]
-close_workspace = "prefix+shift+d"
-workspace_picker = "prefix+w"
+previous_workspace = ["alt+b", "alt+и"]
+new_workspace = ["alt+w", "alt+ц", "prefix+shift+n", "prefix+shift+т"]
+close_workspace = ["prefix+shift+d", "prefix+shift+в"]
+workspace_picker = ["prefix+w", "prefix+ц"]
 
 # Ctrl+Alt+N: focus tab N, or create it when N is the next tab up. Herdr's own
 # switch_tab cannot create a missing tab, hence the helper.
@@ -154,9 +154,23 @@ command = "__HOME__/.local/bin/herdr-close-workspace"
 width = "70%"
 height = "40%"
 
+[[keys.command]]
+key = "alt+й"
+type = "popup"
+command = "__HOME__/.local/bin/herdr-close-workspace"
+width = "70%"
+height = "40%"
+
 # Alt+C: close the focused tab, with a one-key confirmation.
 [[keys.command]]
 key = "alt+c"
+type = "popup"
+command = "__HOME__/.local/bin/herdr-close-tab"
+width = "60%"
+height = "30%"
+
+[[keys.command]]
+key = "alt+с"
 type = "popup"
 command = "__HOME__/.local/bin/herdr-close-tab"
 width = "60%"
