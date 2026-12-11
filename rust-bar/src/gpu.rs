@@ -97,12 +97,16 @@ pub struct Scene {
     pub clip: [f32; 4],
     pub sclip: [f32; 4],
     pub opacity: f32,
-    /// The zoom of a zoomed window (Win::zoom), 0 for none: under exactly that
-    /// scale (not while something animates a scale of its own), rectangles, holes
-    /// and images go onto whole device pixels (snapped), so a 1 px line at
-    /// zoom 0.8 is one pixel and not 0.8 of one that lights or not by where
-    /// it falls. clear() turns it off.
+    /// The zoom of a zoomed window (Win::zoom) times its output's scale, 0
+    /// for neither: under exactly that scale (not while something animates
+    /// a scale of its own), rectangles, holes and images go onto whole device
+    /// pixels (snapped), so a 1 px line at zoom 0.8 is one pixel and not 0.8
+    /// of one that lights or not by where it falls. clear() turns it off.
     pub snap: f32,
+    /// The output's scale the window is drawn at (Win::buffer_scale), 1 on a
+    /// screen that is not scaled: a picture made for a frame (the card's
+    /// outline, the separators' pixel) is made at it. clear() sets 1.
+    pub output_scale: f32,
     stack: Vec<(Xf, [f32; 4], [f32; 4], f32)>,
     atlas_size: (f32, f32),
 }
@@ -144,6 +148,7 @@ impl Scene {
             sclip: NO_SKEW_CLIP,
             opacity: 1.0,
             snap: 0.0,
+            output_scale: 1.0,
             stack: Vec::new(),
             atlas_size: (1.0, 1.0),
         }
@@ -157,6 +162,7 @@ impl Scene {
         self.sclip = NO_SKEW_CLIP;
         self.opacity = 1.0;
         self.snap = 0.0;
+        self.output_scale = 1.0;
         self.stack.clear();
     }
 
@@ -285,6 +291,19 @@ impl Scene {
 
     pub fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, c: Color) {
         self.rect(x, y, w, h, c, 0.0, 0.0, Color::TRANSPARENT, false);
+    }
+
+    /// Moves what is drawn so far by whole device pixels: a surface showing
+    /// a piece of another's frame (the audio meter under the card's hole)
+    /// draws it in that frame's pixels, rounded as there, then moves it onto
+    /// its own buffer.
+    pub fn shift(&mut self, dx: f32, dy: f32) {
+        for i in &mut self.insts {
+            i.xf0[2] += dx;
+            i.xf1[2] += dy;
+            i.clip = [i.clip[0] + dx, i.clip[1] + dy, i.clip[2] + dx, i.clip[3] + dy];
+            i.sclip = [i.sclip[0] + dx, i.sclip[1] + dx, i.sclip[2] + dy, i.sclip[3]];
+        }
     }
 
     /// A laid-out line with its baseline at (x, y).
@@ -725,6 +744,13 @@ impl Gpu {
     /// An image with its mip levels already built by mip_levels() - the
     /// carousel and the overview build them on the decode thread.
     pub fn add_levels(&mut self, mut levels: Vec<(u32, u32, Vec<u8>)>) -> u32 {
+        // A side of 0 is a wgpu validation error, which wgpu makes a panic
+        // (and panic = abort): a picture with no pixels (a GIF or PNM header
+        // can say 640 x 0, and the decoder takes it) becomes one transparent
+        // texel.
+        if !levels.first().is_some_and(|l| l.0 > 0 && l.1 > 0) {
+            levels = vec![(1, 1, vec![0; 4])];
+        }
         // A texture past the device's limit is a validation error, which
         // wgpu makes a panic (and panic = abort). Qt scales such an image
         // down to the limit before the upload (QSGPlainTexture: each side
@@ -787,6 +813,11 @@ impl Gpu {
     /// carousel's burst of thumbnails or the reveal's 15 MB wallpaper left
     /// 16-32 MiB of GTT behind. Bounded like this the first chunk is enough.
     fn upload(&mut self, tex: &wgpu::Texture, mip: u32, w: u32, h: u32, px: &[u8]) {
+        // A level with no pixels has nothing to write, nor a row to size the
+        // bands by (a division by zero).
+        if w == 0 || h == 0 {
+            return;
+        }
         let row = 4 * w as usize;
         // The staging copy pads every row to 256 bytes.
         let staged = row.div_ceil(256) * 256;
@@ -1028,9 +1059,11 @@ pub fn scale(img: image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
 
 /// An image and its mip chain for add_levels(): each level the 2x2 box
 /// average of the one above, (sum + 2) / 4, the last row or column repeated
-/// where a side is 1. Pure, so it can run on the decode thread.
+/// where a side is 1. Pure, so it can run on the decode thread. A picture
+/// with a side of 0 has no rows to average: it gets no chain (add_levels
+/// makes it one transparent texel).
 pub fn mip_levels(width: u32, height: u32, rgba: Vec<u8>, mipmaps: bool) -> Vec<(u32, u32, Vec<u8>)> {
-    let mips = if mipmaps { 32 - width.max(height).leading_zeros() } else { 1 };
+    let mips = if mipmaps && width > 0 && height > 0 { 32 - width.max(height).leading_zeros() } else { 1 };
     let mut levels = Vec::with_capacity(mips as usize);
     levels.push((width, height, rgba));
     for _ in 1..mips {

@@ -106,7 +106,9 @@ pub struct OpenCard {
     /// x of the stem's centre inside the card.
     stem_cx: f32,
     stem_w: f32,
-    notch: Option<(u32, u32, u32, i32)>,
+    /// The outline's picture: its image, its pixels' size, and the stem's
+    /// centre and the output's scale it was made for.
+    notch: Option<(u32, u32, u32, i32, u32)>,
     colors: HashMap<u32, Animated<Color>>,
     /// Calendar: the month shown (year, month 1-12) and the wheel's remainder.
     month: (i32, u32),
@@ -779,6 +781,7 @@ fn open(app: &mut App, strip: usize, kind: CardKind, icon: &Hit, keyboard: bool)
 
     let surface = app.compositor.create_surface(&app.qh);
     let layer = app.layer_shell.create_layer_surface(&app.qh, surface, Layer::Top, Some("rust-bar:card"), Some(&output));
+    let scale = app.surface_scale(layer.wl_surface());
     layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
     layer.set_exclusive_zone(-1);
     layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
@@ -787,7 +790,7 @@ fn open(app: &mut App, strip: usize, kind: CardKind, icon: &Hit, keyboard: bool)
     app.card = Some(OpenCard {
         kind,
         strip,
-        win: Win::zoomed(layer, screen_w, screen_h, zoom),
+        win: Win::zoomed(layer, screen_w, screen_h, zoom, scale),
         hits: Vec::new(),
         pointer: None,
         shift: false,
@@ -1066,8 +1069,9 @@ pub fn inside(app: &App, x: f32, y: f32) -> bool {
 // ---- drawing ----
 
 /// The card outline, as a Qt Quick Canvas paints it: HTML canvas arcTo
-/// corners, filled with col_bg, anti-aliased like QPainter.
-fn notch_mask(w: f32, h: f32, cx: f32, sw: f32) -> (Vec<u8>, u32, u32) {
+/// corners, filled with col_bg, anti-aliased like QPainter - at `k` screen
+/// pixels a unit (the output's scale).
+fn notch_mask(w: f32, h: f32, cx: f32, sw: f32, k: f32) -> (Vec<u8>, u32, u32) {
     let mut p = CanvasPath::default();
     let (sh, nr, r) = (STEM_H, NOTCH_R, CARD_R);
     let (sl, sr) = (cx - sw / 2.0, cx + sw / 2.0);
@@ -1089,9 +1093,10 @@ fn notch_mask(w: f32, h: f32, cx: f32, sw: f32) -> (Vec<u8>, u32, u32) {
     p.line_to(sl, r);
     p.arc_to(sl, 0.0, sl + r, 0.0, r);
     p.close();
-    let (iw, ih) = (w.ceil() as u32, h.ceil() as u32);
+    let (iw, ih) = ((w * k).ceil() as u32, (h * k).ceil() as u32);
     let mut mask = vec![0u8; (iw * ih) as usize];
-    zeno::Mask::new(&p.cmds[..]).size(iw, ih).style(zeno::Fill::NonZero).render_into(&mut mask, None);
+    let scale = (k != 1.0).then(|| zeno::Transform::scale(k, k));
+    zeno::Mask::new(&p.cmds[..]).size(iw, ih).transform(scale).style(zeno::Fill::NonZero).render_into(&mut mask, None);
     (mask, iw, ih)
 }
 
@@ -1468,13 +1473,16 @@ impl Ui<'_, OpenCard> {
 /// Draws the open card; true while something in it animates.
 pub fn draw(card: &mut OpenCard, scene: &mut Scene, fonts: &mut Fonts, gpu: &mut Gpu, theme: &Theme, svc: &Services) -> bool {
     let (w, h) = (card.width, card.height);
-    let key = (w.ceil() as u32, h.ceil() as u32, (card.stem_cx * 4.0) as i32);
-    if card.notch_stale || card.notch.map_or(true, |n| (n.1, n.2, n.3) != key) {
+    // The outline is a picture: made at the output's scale, it lies on the
+    // screen's pixels one to one there too.
+    let k = scene.output_scale;
+    let key = ((w * k).ceil() as u32, (h * k).ceil() as u32, (card.stem_cx * 4.0) as i32, k.to_bits());
+    if card.notch_stale || card.notch.map_or(true, |n| (n.1, n.2, n.3, n.4) != key) {
         card.notch_stale = false;
         if let Some((id, ..)) = card.notch {
             gpu.drop_image(id);
         }
-        let (mask, iw, ih) = notch_mask(w, h, card.stem_cx, card.stem_w);
+        let (mask, iw, ih) = notch_mask(w, h, card.stem_cx, card.stem_w, k);
         // Premultiplied col_bg through the coverage.
         let bg = theme.col_bg;
         let mut rgba = Vec::with_capacity(mask.len() * 4);
@@ -1483,13 +1491,13 @@ pub fn draw(card: &mut OpenCard, scene: &mut Scene, fonts: &mut Fonts, gpu: &mut
             rgba.extend_from_slice(&[(bg.r * a * 255.0).round() as u8, (bg.g * a * 255.0).round() as u8, (bg.b * a * 255.0).round() as u8, (a * 255.0).round() as u8]);
         }
         let id = gpu.add_image(iw, ih, rgba, false);
-        card.notch = Some((id, key.0, key.1, key.2));
+        card.notch = Some((id, key.0, key.1, key.2, key.3));
     }
-    let (id, iw, ih, _) = card.notch.unwrap();
+    let (id, iw, ih, ..) = card.notch.unwrap();
     let (ox, oy) = (card.left, card.top);
     scene.save();
     scene.translate(ox, oy);
-    scene.image(id, 0.0, 0.0, iw as f32, ih as f32, [0.0, 0.0, 1.0, 1.0]);
+    scene.image(id, 0.0, 0.0, iw as f32 / k, ih as f32 / k, [0.0, 0.0, 1.0, 1.0]);
     // Hover is tested in content coordinates.
     let pointer = card.pointer;
     card.pointer = pointer.map(|(px, py)| (px - ox, py - oy));

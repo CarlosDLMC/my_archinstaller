@@ -16,6 +16,7 @@
 
 use std::collections::HashMap;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use freetype_sys as ft;
 use swash::{FontRef, GlyphId};
@@ -369,6 +370,13 @@ pub struct Fonts {
     /// fontconfig's pick for a character the family lacks, by family:
     /// bold and plain resolve to the same file, so they share it.
     fallback: HashMap<(&'static str, char), u16>,
+    /// The same pick by the fonts that hold the character (holders()).
+    by_holders: HashMap<(&'static str, Vec<u32>), u16>,
+    /// Every distinct character set of the fonts fontconfig knows, as
+    /// sorted ranges: read on the first fallback, empty if that failed.
+    charsets: Option<Vec<Vec<(u32, u32)>>>,
+    /// When fc-match last failed for a fallback (face_with).
+    fc_failed: Option<Instant>,
     glyphs: HashMap<(u16, GlyphId, bool), Option<DfGlyph>>,
     native: HashMap<(u16, GlyphId, i64, u8, u8), Option<NativeGlyph>>,
     library: ft::FT_Library,
@@ -553,6 +561,9 @@ extern "C" fn cubic_to(c1: *const ft::FT_Vector, c2: *const ft::FT_Vector, to: *
     0
 }
 
+/// How long fallback lookups wait for fc-match after it failed.
+const FC_RETRY: Duration = Duration::from_secs(5);
+
 fn fc_match(pattern: &str) -> Option<(String, u32)> {
     let out = Command::new("fc-match").arg("-f").arg("%{file}\n%{index}").arg(pattern).output().ok()?;
     let s = String::from_utf8(out.stdout).ok()?;
@@ -566,6 +577,31 @@ fn fc_match(pattern: &str) -> Option<(String, u32)> {
     }
 }
 
+/// The character set of every font fontconfig knows, each distinct one
+/// once, as sorted ranges (fc-list prints "20-7e a0-17f 186 ..."). Empty
+/// when fc-list fails or prints something else.
+fn fc_charsets() -> Vec<Vec<(u32, u32)>> {
+    let Some(out) = Command::new("fc-list").arg("-f").arg("%{charset}\n").output().ok().filter(|o| o.status.success()) else { return vec![] };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut seen = std::collections::HashSet::new();
+    let sets: Option<Vec<Vec<(u32, u32)>>> = text
+        .lines()
+        .filter(|l| seen.insert(*l))
+        .map(|l| {
+            let mut set = l
+                .split_whitespace()
+                .map(|r| {
+                    let (a, b) = r.split_once('-').unwrap_or((r, r));
+                    Some((u32::from_str_radix(a, 16).ok()?, u32::from_str_radix(b, 16).ok()?))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            set.sort_unstable();
+            Some(set)
+        })
+        .collect();
+    sets.unwrap_or_default()
+}
+
 impl Fonts {
     pub fn new() -> Fonts {
         Fonts {
@@ -573,6 +609,9 @@ impl Fonts {
             by_family: HashMap::new(),
             by_file: HashMap::new(),
             fallback: HashMap::new(),
+            by_holders: HashMap::new(),
+            charsets: None,
+            fc_failed: None,
             glyphs: HashMap::new(),
             native: HashMap::new(),
             library: {
@@ -615,9 +654,14 @@ impl Fonts {
         // The bar's Qt resolves bold to the family's regular file (the live bar
         // maps only TerminessNerdFont-Regular.ttf) and emboldens it - see layout().
         // A match that does not load falls back as a failed match does.
+        // DejaVu is not installed everywhere (the installer ships none), so
+        // then the bar's own Terminess (fonts.sh) or any face already loaded:
+        // a failed fc-match aborted the bar here, and the polkit agent with it.
         let i = fc_match(key.family)
             .and_then(|(file, index)| self.load_file(&file, index))
             .or_else(|| self.load_file("/usr/share/fonts/TTF/DejaVuSans.ttf", 0))
+            .or_else(|| self.load_file("/usr/share/fonts/TTF/TerminessNerdFont-Regular.ttf", 0))
+            .or_else(|| (!self.faces.is_empty()).then_some(0))
             .expect("no usable font");
         self.by_family.insert(key.family, i);
         i
@@ -633,12 +677,51 @@ impl Fonts {
         if let Some(&i) = self.fallback.get(&(key.family, ch)) {
             return i;
         }
-        // An fc-match process (about 6 ms, on this thread): once per family
-        // and character.
+        // An fc-match process (about 6 ms, on this thread) for every
+        // character froze the bar for seconds on a few hundred Han ones.
+        // fontconfig scores a font the same for every character it holds,
+        // and the same for every one it lacks, so its pick depends only on
+        // which fonts hold the character: one process per family and such
+        // set of fonts - a handful for those few hundred.
+        let holders = self.holders(ch).map(|h| (key.family, h));
+        if let Some(&i) = holders.as_ref().and_then(|k| self.by_holders.get(k)) {
+            self.fallback.insert((key.family, ch), i);
+            return i;
+        }
+        // A failed fc-match (it did not start, or printed no file) is not
+        // kept, for the character or its set of fonts: it is looked up again
+        // the next time a line with it is laid out. While fc-match keeps
+        // failing, one try every FC_RETRY at most, not one per character and
+        // line; boxes meanwhile.
+        if self.fc_failed.is_some_and(|t| t.elapsed() < FC_RETRY) {
+            return primary;
+        }
         let pat = format!("{}:charset={:x}", key.family, ch as u32);
-        let i = fc_match(&pat).and_then(|(f, idx)| self.load_file(&f, idx)).unwrap_or(primary);
+        let Some((f, idx)) = fc_match(&pat) else {
+            self.fc_failed = Some(Instant::now());
+            return primary;
+        };
+        let i = self.load_file(&f, idx).unwrap_or(primary);
+        if let Some(k) = holders {
+            self.by_holders.insert(k, i);
+        }
         self.fallback.insert((key.family, ch), i);
         i
+    }
+
+    /// Which of the fonts' distinct character sets hold `ch` (fc_charsets
+    /// reads them the first time); None without them.
+    fn holders(&mut self, ch: char) -> Option<Vec<u32>> {
+        let sets = self.charsets.get_or_insert_with(fc_charsets);
+        if sets.is_empty() {
+            return None;
+        }
+        let c = ch as u32;
+        let held = |r: &[(u32, u32)]| {
+            let k = r.partition_point(|&(a, _)| a <= c);
+            k > 0 && r[k - 1].1 >= c
+        };
+        Some(sets.iter().enumerate().filter(|(_, r)| held(r)).map(|(i, _)| i as u32).collect())
     }
 
     /// One line of text at `size` px with Qt's letterSpacing (added after every glyph).

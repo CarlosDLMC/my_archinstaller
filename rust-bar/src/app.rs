@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
+    compositor::{CompositorHandler, CompositorState, SurfaceData},
     delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry, delegate_seat,
     delegate_shm,
     output::{OutputHandler, OutputState},
@@ -33,6 +33,10 @@ use wayland_client::{
     globals::{registry_queue_init, GlobalList},
     protocol::{wl_keyboard::{self, WlKeyboard}, wl_output, wl_pointer::{self, WlPointer}, wl_seat::WlSeat, wl_surface},
     Connection, Dispatch, Proxy, QueueHandle,
+};
+use wayland_protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+    wp_fractional_scale_v1::{self, WpFractionalScaleV1},
 };
 
 use crate::bar::{self, Action, Hit};
@@ -96,6 +100,9 @@ pub struct Win {
     /// First: fields drop in order, and the swapchain goes before the
     /// wl_surface it presents to (create_surface_unsafe's contract).
     gpu: Option<(wgpu::Surface<'static>, wgpu::SurfaceConfiguration)>,
+    /// The output's scale it draws at (buffer_scale), with the objects that
+    /// go before the surface.
+    scale: Scale,
     pub layer: LayerSurface,
     /// The size its content is laid out in. With zoom 1 these are the
     /// surface's pixels; a zoomed window lays out in a screen 1 / zoom the
@@ -115,13 +122,39 @@ pub struct Win {
 }
 
 impl Win {
-    pub fn new(layer: LayerSurface, width: u32, height: u32) -> Win {
-        Win { layer, gpu: None, width, height, real: (width, height), zoom: 1.0, configured: false, dirty: true, frame_pending: false, scene: Scene::new(1.0, 1.0) }
+    /// `scale` is App::surface_scale of the layer's surface, asked for before
+    /// its first commit.
+    pub fn new(layer: LayerSurface, width: u32, height: u32, scale: Scale) -> Win {
+        Win { layer, gpu: None, scale, width, height, real: (width, height), zoom: 1.0, configured: false, dirty: true, frame_pending: false, scene: Scene::new(1.0, 1.0) }
     }
 
     /// A window laid out at width x height and shown at `zoom` of that.
-    pub fn zoomed(layer: LayerSurface, width: u32, height: u32, zoom: f32) -> Win {
-        Win { real: real_size(width, height, zoom), zoom, ..Win::new(layer, width, height) }
+    pub fn zoomed(layer: LayerSurface, width: u32, height: u32, zoom: f32, scale: Scale) -> Win {
+        Win { real: real_size(width, height, zoom), zoom, ..Win::new(layer, width, height, scale) }
+    }
+
+    /// The scale of the output it is on, which its buffer is drawn at: the
+    /// compositor's preferred fractional scale, else its whole buffer scale.
+    /// 1 on a screen that is not scaled.
+    pub fn buffer_scale(&self) -> f32 {
+        let wl = self.layer.wl_surface();
+        match self.scale.fractional {
+            Some(_) => self.scale.preferred as f32 / 120.0,
+            // wl_surface.set_buffer_scale is version 3.
+            None if wl.version() >= 3 => wl.data::<SurfaceData>().map_or(1, |d| d.scale_factor()).max(1) as f32,
+            None => 1.0,
+        }
+    }
+
+    /// The buffer: the surface's size at buffer_scale, rounded half away
+    /// from zero (as wp_fractional_scale_v1 asks).
+    fn buffer_size(&self) -> (u32, u32) {
+        let k = self.buffer_scale();
+        if k == 1.0 {
+            return self.real;
+        }
+        let px = |v: u32| ((v as f32 * k).round() as u32).max(1);
+        (px(self.real.0), px(self.real.1))
     }
 
     /// A new layout size, and a new place (top, left margins) with it: the
@@ -143,6 +176,58 @@ pub fn real_size(width: u32, height: u32, zoom: f32) -> (u32, u32) {
         (width, height)
     } else {
         ((width as f32 * zoom).ceil() as u32, (height as f32 * zoom).ceil() as u32)
+    }
+}
+
+/// A window on a scaled output (DisplayDensity.sh gives a screen with small
+/// pixels 1.25 to 2) draws at that scale: its buffer is the surface's size
+/// times the scale, shown at the surface's size, so text, pictures and edges
+/// land on the screen's own pixels instead of being stretched by the
+/// compositor. The fractional scale (wp_fractional_scale_v1) through a
+/// wp_viewport; without it the whole wl_surface.preferred_buffer_scale and
+/// set_buffer_scale. The surface's size, the layout and the pointer stay in
+/// the compositor's (logical) pixels.
+pub struct Scale {
+    fractional: Option<WpFractionalScaleV1>,
+    /// Made at the first frame drawn at a scale other than 1.
+    viewport: Option<WpViewport>,
+    /// The fractional scale, in 120ths (the protocol's unit).
+    preferred: u32,
+    /// What the surface was last given: the viewport's destination, the
+    /// buffer scale.
+    destination: (i32, i32),
+    buffer_scale: i32,
+}
+
+impl Scale {
+    /// Before a frame is presented (its commit takes these): the viewport
+    /// shows the buffer at the surface's size, or the buffer scale says what
+    /// the buffer is. Nothing on a screen that is not scaled.
+    fn apply(&mut self, surface: &wl_surface::WlSurface, viewporter: Option<&WpViewporter>, qh: &QueueHandle<App>, size: (u32, u32), k: f32) {
+        if self.fractional.is_some() {
+            if self.viewport.is_none() && k != 1.0 {
+                self.viewport = viewporter.map(|v| v.get_viewport(surface, qh, ()));
+            }
+            let dest = (size.0.max(1) as i32, size.1.max(1) as i32);
+            if let Some(v) = self.viewport.as_ref().filter(|_| self.destination != dest) {
+                v.set_destination(dest.0, dest.1);
+                self.destination = dest;
+            }
+        } else if k as i32 != self.buffer_scale {
+            self.buffer_scale = k as i32;
+            surface.set_buffer_scale(self.buffer_scale);
+        }
+    }
+}
+
+impl Drop for Scale {
+    fn drop(&mut self) {
+        if let Some(f) = self.fractional.take() {
+            f.destroy();
+        }
+        if let Some(v) = self.viewport.take() {
+            v.destroy();
+        }
     }
 }
 
@@ -202,6 +287,8 @@ pub struct App {
     pub layer_shell: LayerShell,
     pub shm: Shm,
     pub viewporter: Option<WpViewporter>,
+    /// The output scales (Scale).
+    fractional: Option<WpFractionalScaleManagerV1>,
     pub subcompositor: Option<smithay_client_toolkit::subcompositor::SubcompositorState>,
     /// The overview's window capture (shots.rs).
     pub shots: crate::shots::Shots,
@@ -294,6 +381,7 @@ impl App {
             layer_shell: LayerShell::bind(&globals, &qh).expect("wlr-layer-shell"),
             shm: Shm::bind(&globals, &qh).expect("wl_shm"),
             viewporter,
+            fractional: globals.bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ()).ok(),
             cursor_shapes: CursorShapeManager::bind(&globals, &qh).ok(),
             pointer: None,
             keyboard: None,
@@ -332,8 +420,22 @@ impl App {
             // The compositor went away (a logout, mango quitting): leave
             // quietly, as Qt does - an expect here aborted with a core dump.
             // Nothing is torn down: every surface died with the connection.
-            if ev.dispatch(None, &mut app).is_err() {
-                std::process::exit(0);
+            // Any other error (mango cut the bar off for a protocol error and
+            // runs on) is a crash: status 1, which StartBar.sh starts the bar
+            // again for - and the polkit agent with it.
+            let res = ev.dispatch(None, &mut app);
+            // A protocol error that was read in does not fail the dispatch
+            // (the event queue drops it, calloop's Wayland source passes on
+            // I/O errors only): the loop went on polling the closed socket,
+            // a core at full load.
+            if let Some(p) = conn.protocol_error() {
+                eprintln!("rust-bar: {p}");
+                std::process::exit(1);
+            }
+            if let Err(e) = res {
+                let Some(why) = loop_error(&conn, &e) else { std::process::exit(0) };
+                eprintln!("rust-bar: {why}");
+                std::process::exit(1);
             }
             app.redraw_dirty();
         }
@@ -376,6 +478,7 @@ impl App {
         let (sw, sh) = logical.or(current).map(|(w, h)| (w as f32, h as f32)).unwrap_or((2560.0, 1440.0));
         let surface = self.compositor.create_surface(&self.qh);
         let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Top, Some("rust-bar:bar"), Some(&output));
+        let scale = self.surface_scale(layer.wl_surface());
         let density = bar::density((sw, sh), info.as_ref().map_or((0, 0), |i| i.physical_size));
         let height = bar::strip_height(sw, density);
         layer.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
@@ -386,7 +489,7 @@ impl App {
         self.strips.push(Strip {
             output,
             name,
-            win: Win::new(layer, 0, height),
+            win: Win::new(layer, 0, height, scale),
             screen_width: sw,
             screen_height: sh,
             density,
@@ -406,6 +509,23 @@ impl App {
 
     pub fn output_name(&self, o: &wl_output::WlOutput) -> Option<String> {
         self.outputs.info(o).and_then(|i| i.name)
+    }
+
+    /// The Scale of a new layer surface, made before its first commit: the
+    /// compositor sends the output's scale ahead of the first configure, so
+    /// the first frame is drawn at it.
+    pub fn surface_scale(&self, surface: &wl_surface::WlSurface) -> Scale {
+        let fractional = match (&self.fractional, &self.viewporter) {
+            (Some(m), Some(_)) => Some(m.get_fractional_scale(surface, &self.qh, surface.clone())),
+            _ => None,
+        };
+        Scale { fractional, viewport: None, preferred: 120, destination: (0, 0), buffer_scale: 1 }
+    }
+
+    /// An output's scale, as its strip draws at it (Win::buffer_scale): what
+    /// a picture for a window on it is decoded at. 1 without a strip there.
+    pub fn output_scale(&self, output: &wl_output::WlOutput) -> f32 {
+        self.strips.iter().find(|s| &s.output == output).map_or(1.0, |s| s.win.buffer_scale())
     }
 
     pub fn win_mut(&mut self, w: WinRef) -> Option<&mut Win> {
@@ -450,7 +570,7 @@ impl App {
             self.gpu = Some(Gpu::new(Some(&surface), instance));
         }
         let win = self.win_mut(w).unwrap();
-        let (width, height) = win.real;
+        let (width, height) = win.buffer_size();
         let config = surface_config(self.gpu.as_ref().unwrap(), &surface, width, height);
         self.win_mut(w).unwrap().gpu = Some((surface, config));
     }
@@ -505,16 +625,26 @@ impl App {
 
     fn draw(&mut self, w: WinRef) {
         self.ensure_gpu(w);
+        let viewporter = self.viewporter.clone();
         let Some(win) = self.win_mut(w) else { return };
         let (width, height) = (win.width, win.height);
         let (real, zoom) = (win.real, win.zoom);
+        // On a scaled output the buffer is the surface at the output's scale
+        // (Scale), and the whole window is drawn through it, its rectangles
+        // on whole screen pixels as a zoomed window's.
+        let (k, size) = (win.buffer_scale(), win.buffer_size());
         let mut scene = std::mem::replace(&mut win.scene, Scene::new(1.0, 1.0));
-        scene.clear(real.0 as f32, real.1 as f32);
+        scene.clear(size.0 as f32, size.1 as f32);
+        if k != 1.0 {
+            scene.scale(k, k);
+            scene.snap = k;
+            scene.output_scale = k;
+        }
         if zoom != 1.0 {
             // The whole window through the zoom, its rectangles on whole
             // pixels (Scene::snap): a 1 px line is 0.8 px wide otherwise.
             scene.scale(zoom, zoom);
-            scene.snap = zoom;
+            scene.snap = zoom * k;
         }
         let animating = match w {
             WinRef::Strip(i) => {
@@ -569,7 +699,7 @@ impl App {
         let device = self.gpu.as_ref().unwrap().device.clone();
         let win = self.win_mut(w).unwrap();
         let (surface, config) = win.gpu.as_mut().unwrap();
-        let (width, height) = real;
+        let (width, height) = size;
         if config.width != width.max(1) || config.height != height.max(1) {
             config.width = width.max(1);
             config.height = height.max(1);
@@ -587,6 +717,7 @@ impl App {
         let view = frame.texture.create_view(&Default::default());
         let wl = win.layer.wl_surface().clone();
         wl.frame(&qh, wl.clone());
+        win.scale.apply(&wl, viewporter.as_ref(), &qh, real, k);
         let gpu = self.gpu.as_mut().unwrap();
         gpu.render(&mut self.fonts, &mut scene, &view, format, (width, height), [0.0, 0.0, 0.0, 0.0]);
         frame.present();
@@ -618,9 +749,11 @@ impl App {
             self.card.as_mut().unwrap().meter_win = m;
         }
         let card = self.card.as_mut().unwrap();
-        let at = card.meter_at;
+        // The meter is drawn at the scale of the card's frame just drawn
+        // (a scaled output's), so it fills the hole that frame cut.
+        let (at, k) = (card.meter_at, card.win.buffer_scale());
         let Some(m) = card.meter_win.as_mut() else { return };
-        if m.place(at) {
+        if m.place(at, k) {
             card.win.dirty = true;
         }
         // A new palette (the card redraws for it) or the node going: this
@@ -637,11 +770,15 @@ impl App {
     /// One frame of the meter's own surface.
     fn draw_meter(&mut self) {
         let (conn, instance) = (self.conn.clone(), self.instance.clone());
+        // A scaled buffer is shown the card's way (Scale): through a
+        // viewport where the card has a fractional scale.
+        let viewporter = self.viewporter.clone().filter(|_| self.card.as_ref().is_some_and(|c| c.win.scale.fractional.is_some()));
         let Some(gpu) = self.gpu.as_mut() else { return };
         let Some(card) = self.card.as_mut() else { return };
         let (level, hold) = if card.meter_node { (card.meter.0, card.meter.1) } else { (0.0, 0.0) };
         let Some(m) = card.meter_win.as_mut() else { return };
-        let (w, h) = (m.size.0.max(1), m.size.1.max(1));
+        let k = m.scale;
+        let (w, h) = m.buffer_size();
         if m.gpu.is_none() {
             m.gpu = Some(gpu_surface(&conn, &instance, gpu, &m.surface, w, h));
         }
@@ -657,13 +794,29 @@ impl App {
         let format = config.format;
         let mut scene = Scene::new(1.0, 1.0);
         scene.clear(w as f32, h as f32);
-        if m.live {
+        if m.live && k == 1.0 {
             // What the card's hole leaves out: its plate, then the segments.
             scene.fill(0.0, 0.0, w as f32, h as f32, self.theme.col_plate);
             crate::audio_card::meter_cells(&mut scene, &self.theme, m.frac.0, m.frac.1, m.width, level, hold);
+        } else if m.live {
+            // At another scale, in the card's own screen pixels: drawn where
+            // the card draws them, rounded as it rounds them (and its hole),
+            // then moved onto this buffer, which starts at the screen pixel
+            // under the surface's corner - so the clip reaches to its far one.
+            let (x, y) = (m.pos().0 as f32, m.pos().1 as f32);
+            let (dx, dy) = ((k * x).round(), (k * y).round());
+            scene.clear(dx + w as f32, dy + h as f32);
+            scene.scale(k, k);
+            scene.translate(x, y);
+            scene.snap = k;
+            scene.output_scale = k;
+            scene.fill(0.0, 0.0, m.size.0 as f32, m.size.1 as f32, self.theme.col_plate);
+            crate::audio_card::meter_cells(&mut scene, &self.theme, m.frac.0, m.frac.1, m.width, level, hold);
+            scene.shift(-dx, -dy);
         }
         let view = frame.texture.create_view(&Default::default());
         m.surface.frame(&self.qh, m.surface.clone());
+        m.apply_scale(viewporter.as_ref(), &self.qh);
         gpu.render(&mut self.fonts, &mut scene, &view, format, (w, h), [0.0, 0.0, 0.0, 0.0]);
         frame.present();
         m.look = Some(crate::audio_card::meter_look(&self.theme, card.meter_node));
@@ -804,6 +957,37 @@ fn bind_viewporter(globals: &GlobalList, qh: &QueueHandle<App>) -> Option<WpView
     globals.bind::<WpViewporter, _, _>(qh, 1..=1, ()).ok()
 }
 
+/// What stopped the event loop - None for the compositor going away, the
+/// connection closed or reset under the bar. mango closes it after sending a
+/// protocol error too, and a flush that runs into the closed socket first
+/// reports only that (EPIPE, which the backend then keeps): what is left to
+/// read is read, so an error sent before the close is seen.
+fn loop_error(conn: &Connection, e: &smithay_client_toolkit::reexports::calloop::Error) -> Option<String> {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, NotConnected, UnexpectedEof};
+    // calloop wraps an event source's error in its own.
+    let mut io = None;
+    let mut err: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(x) = err {
+        if let Some(i) = x.downcast_ref::<std::io::Error>() {
+            io = Some(i);
+            break;
+        }
+        err = std::error::Error::source(x);
+    }
+    let closed = io.is_some_and(|i| matches!(i.kind(), BrokenPipe | ConnectionReset | ConnectionAborted | NotConnected | UnexpectedEof));
+    if closed && conn.protocol_error().is_none() {
+        if let Some(guard) = conn.prepare_read() {
+            let _ = guard.read();
+        }
+    }
+    match (conn.protocol_error(), io) {
+        (Some(p), _) => Some(p.to_string()),
+        (None, _) if closed => None,
+        (None, Some(i)) => Some(i.to_string()),
+        (None, None) => Some(e.to_string()),
+    }
+}
+
 impl Dispatch<WpViewporter, ()> for App {
     fn event(_: &mut App, _: &WpViewporter, _: <WpViewporter as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<App>) {}
 }
@@ -812,8 +996,37 @@ impl Dispatch<WpViewport, ()> for App {
     fn event(_: &mut App, _: &WpViewport, _: <WpViewport as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<App>) {}
 }
 
+impl Dispatch<WpFractionalScaleManagerV1, ()> for App {
+    fn event(_: &mut App, _: &WpFractionalScaleManagerV1, _: <WpFractionalScaleManagerV1 as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<App>) {}
+}
+
+/// A window's output scale (Scale): it is drawn again at the new one.
+impl Dispatch<WpFractionalScaleV1, wl_surface::WlSurface> for App {
+    fn event(app: &mut App, _: &WpFractionalScaleV1, event: wp_fractional_scale_v1::Event, surface: &wl_surface::WlSurface, _: &Connection, _: &QueueHandle<App>) {
+        let wp_fractional_scale_v1::Event::PreferredScale { scale } = event else { return };
+        // 0 (a monitor scale under 1/240: mango takes down to 0.001) is no
+        // scale: the window keeps the one it has. At 0 its buffer, the
+        // card's outline picture and the text would have no size.
+        if scale == 0 {
+            return;
+        }
+        let Some(w) = app.win_of(surface) else { return };
+        if let Some(win) = app.win_mut(w).filter(|win| win.scale.preferred != scale) {
+            win.scale.preferred = scale;
+            win.dirty = true;
+        }
+    }
+}
+
 impl CompositorHandler for App {
-    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: i32) {}
+    /// The whole buffer scale changed: a window that has no fractional one
+    /// draws at it (Win::buffer_scale).
+    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: i32) {
+        let Some(w) = self.win_of(surface) else { return };
+        if let Some(win) = self.win_mut(w).filter(|win| win.scale.fractional.is_none()) {
+            win.dirty = true;
+        }
+    }
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
         if let Some(m) = self.card.as_mut().and_then(|c| c.meter_win.as_mut()).filter(|m| &m.surface == surface) {
@@ -921,7 +1134,19 @@ impl LayerShellHandler for App {
         if let Some(i) = self.strips.iter().position(|s| &s.win.layer == layer) {
             self.remove_strip(i);
         }
+        let kind = self.osds.iter().find(|o| &o.win.layer == layer).map(|o| o.kind);
         self.osds.retain(|o| &o.win.layer != layer && o.dim.as_ref().map_or(true, |d| &d.layer != layer));
+        // mango closes the layer surfaces of a screen that goes away. The
+        // picker and polkit come back on the focused screen (their blink);
+        // nothing brings the carousel's or the overview's window back, so
+        // they close with it, as the card does: left open with no window,
+        // the next SUPER+W or SUPER+A only "closed" them. The overview has
+        // a window per screen and closes with the last one.
+        match kind {
+            Some(crate::osd::OsdKind::Wallpaper) => crate::wallpaper::close(self),
+            Some(crate::osd::OsdKind::Overview(_)) if !self.osds.iter().any(|o| matches!(o.kind, crate::osd::OsdKind::Overview(_))) => crate::overview::close(self),
+            _ => {}
+        }
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
         if crate::osd::configure_dim(self, layer, c.new_size) {

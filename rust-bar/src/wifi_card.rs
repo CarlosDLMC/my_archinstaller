@@ -29,6 +29,15 @@ pub struct WifiCard {
     pub input_since: Option<Instant>,
     /// The connect's output: its stdout and stderr lines as they come.
     connect_out: String,
+    /// The network the running connect is for, as selected when it started:
+    /// what the card shows it under and what its end acts on, whatever is
+    /// selected by then.
+    connect_ssid: String,
+    connect_security: String,
+    /// The network of the password view the watchdog brought up, while that
+    /// view is up: its connect may only have been slow, and NetworkManager
+    /// goes on without nmcli (slow_check).
+    slow_ssid: String,
     /// The bar whose card started the connect (or disconnect) that runs or
     /// ran last: every bar has its own Wi-Fi widget and connect, so only that
     /// bar's widget is `connecting`.
@@ -111,6 +120,7 @@ pub fn opened(app: &mut App) {
 fn cancel_password(app: &mut App) {
     let w = &mut app.svc.wifi_card;
     w.password_mode = false;
+    w.slow_ssid.clear();
     w.selected_ssid.clear();
     w.selected_security.clear();
     clear_password(w);
@@ -124,15 +134,22 @@ fn clear_password(w: &mut WifiCard) {
     w.hscroll = 0.0;
 }
 
-/// The connect (or disconnect) command. While one runs already, a new one
-/// does nothing.
-fn run_connect(app: &mut App, argv: &[&str]) {
+/// The connect (or disconnect) command, for the network selected now;
+/// `input` goes to its stdin (the password, see connect_with_password).
+/// While one runs already, a new one does nothing.
+fn run_connect(app: &mut App, argv: &[&str], input: Option<&[u8]>) {
     if connecting(app) {
         return;
     }
-    app.svc.wifi_card.connect_out.clear();
-    app.svc.wifi_card.strip = app.card.as_ref().map(|c| c.strip);
-    app.spawn_stream("wifi-connect", argv, connect_line, Some(connect_line), Some(connect_done));
+    let w = &mut app.svc.wifi_card;
+    w.connect_out.clear();
+    w.connect_ssid = w.selected_ssid.clone();
+    w.connect_security = w.selected_security.clone();
+    w.strip = app.card.as_ref().map(|c| c.strip);
+    match input {
+        Some(input) => app.spawn_stream_input("wifi-connect", argv, input, connect_line, Some(connect_line), password_done),
+        None => app.spawn_stream("wifi-connect", argv, connect_line, Some(connect_line), Some(connect_done)),
+    }
     redraw(app);
 }
 
@@ -142,21 +159,40 @@ fn connect_line(app: &mut App, data: &str) {
     app.svc.wifi_card.connect_out.push_str(data);
 }
 
+/// A connect ended: its output says whether it failed.
+fn connect_done(app: &mut App) {
+    let out = app.svc.wifi_card.connect_out.to_lowercase();
+    let failed = out.contains("error") || out.contains("secrets were required") || out.contains("no suitable connection") || out.contains("failed");
+    connect_ended(app, failed);
+}
+
+/// The password connect ended: its exit status says whether it failed. Its
+/// output has nmcli's prompt in it, with the SSID, and after a wrong
+/// password nmcli exits at the next prompt with no error printed.
+fn password_done(app: &mut App, ok: bool) {
+    connect_ended(app, !ok);
+}
+
 /// The connect ended: the watchdog stops and the status is read again; a
 /// failure on a secured network brings up the password view, a success
 /// closes the card - the widget's own: either view, on the bar the connect
-/// came from, not a card of another widget or bar opened since.
-fn connect_done(app: &mut App) {
+/// came from, not a card of another widget or bar opened since. Both for
+/// the network the connect was for; a password view up meanwhile (the
+/// watchdog's) stays.
+fn connect_ended(app: &mut App, failed: bool) {
     app.cancel_timer("wifi-watchdog");
     crate::services::wifi_refresh(app);
-    let out = std::mem::take(&mut app.svc.wifi_card.connect_out).to_lowercase();
-    let failed = out.contains("error") || out.contains("secrets were required") || out.contains("no suitable connection") || out.contains("failed");
     let own = app.card.as_ref().map_or(false, |c| matches!(c.kind, CardKind::Wifi | CardKind::Network) && Some(c.strip) == app.svc.wifi_card.strip);
     let w = &mut app.svc.wifi_card;
-    if failed && !w.selected_ssid.is_empty() && !w.selected_security.is_empty() && !w.password_mode {
+    w.connect_out.clear();
+    let ssid = std::mem::take(&mut w.connect_ssid);
+    let security = std::mem::take(&mut w.connect_security);
+    if failed && !ssid.is_empty() && !security.is_empty() && !w.password_mode {
+        w.selected_ssid = ssid;
+        w.selected_security = security;
         w.failed = true;
         enter_password(app);
-    } else if !failed && !app.svc.wifi_card.selected_ssid.is_empty() {
+    } else if !failed && !ssid.is_empty() && !w.password_mode {
         if own {
             crate::cards::close(app);
         }
@@ -166,16 +202,43 @@ fn connect_done(app: &mut App) {
 }
 
 /// The connect watchdog: nmcli still connecting after 8 s is stopped, and on
-/// a secured network the password view comes up.
+/// a secured network the password view comes up, for the network that
+/// connect was for - until that network turns out connected (slow_check).
 fn watchdog(app: &mut App) {
     if connecting(app) {
         app.kill("wifi-connect");
-        let w = &app.svc.wifi_card;
-        if !w.selected_ssid.is_empty() && !w.selected_security.is_empty() {
-            app.svc.wifi_card.failed = true;
+        let w = &mut app.svc.wifi_card;
+        if !w.connect_ssid.is_empty() && !w.connect_security.is_empty() {
+            w.selected_ssid = w.connect_ssid.clone();
+            w.selected_security = w.connect_security.clone();
+            w.slow_ssid = w.connect_ssid.clone();
+            w.failed = true;
             enter_password(app);
+            app.debounce("wifi-slow", Duration::from_millis(500), slow_check);
         }
     }
+}
+
+/// The watchdog's password view goes, as with ОТМЕНА, once the Wi-Fi status
+/// reads its network connected: that connect was only slow (DHCP past 8 s)
+/// and the network needs no password. Checked every 500 ms while that view
+/// is up in the open Wi-Fi card; a view for another network is not this one.
+fn slow_check(app: &mut App) {
+    let w = &app.svc.wifi_card;
+    let open = app.card.as_ref().is_some_and(|c| c.kind == CardKind::Wifi);
+    if !open || !w.password_mode || w.slow_ssid.is_empty() || w.selected_ssid != w.slow_ssid {
+        return;
+    }
+    if app.svc.wifi.connected && app.svc.wifi.ssid == w.slow_ssid {
+        // Keys typed from now on go to the card, not into the field that
+        // goes (the next draw moves the focus the same way).
+        if let Some(c) = app.card.as_mut() {
+            c.focus = None;
+        }
+        cancel_password(app);
+        return;
+    }
+    app.debounce("wifi-slow", Duration::from_millis(500), slow_check);
 }
 
 fn enter_password(app: &mut App) {
@@ -212,7 +275,12 @@ fn blink(app: &mut App) {
     app.debounce("wifi-blink", Duration::from_millis(500 - since % 500), blink);
 }
 
+/// A row: a connect, or the password view first. Nothing while a connect
+/// runs - the card shows that one, and its end acts on it.
 fn try_connect(app: &mut App, ssid: &str, security: &str) {
+    if connecting(app) {
+        return;
+    }
     let w = &mut app.svc.wifi_card;
     w.selected_ssid = ssid.to_string();
     w.selected_security = security.to_string();
@@ -221,21 +289,76 @@ fn try_connect(app: &mut App, ssid: &str, security: &str) {
         enter_password(app);
         return;
     }
-    run_connect(app, &["nmcli", "device", "wifi", "connect", ssid]);
+    run_connect(app, &["nmcli", "device", "wifi", "connect", ssid], None);
     // Only this connect is watched (the watchdog restarts here):
     // connect_with_password starts none.
     app.debounce("wifi-watchdog", Duration::from_secs(8), watchdog);
 }
 
+/// ПОДКЛЮЧИТЬ (or Return in the field): nothing while a connect runs, the
+/// password and the view stay. The password goes to nmcli on its stdin, not
+/// on its command line, where any process can read it: a new network's to
+/// nmcli's prompt (--ask), a saved one's into its profile first
+/// (SAVED_CONNECT). --ask also makes nmcli register a polkit agent of its
+/// own, reading the same stdin: fine, as a wheel user in a local session is
+/// never asked to authenticate for this (NetworkManager's polkit rules).
 fn connect_with_password(app: &mut App) {
+    if connecting(app) {
+        return;
+    }
     let w = &app.svc.wifi_card;
     if w.selected_ssid.is_empty() || w.password.is_empty() {
         return;
     }
-    let (ssid, pass) = (w.selected_ssid.clone(), w.password.clone());
-    app.svc.wifi_card.password_mode = false;
-    clear_password(&mut app.svc.wifi_card);
-    run_connect(app, &["nmcli", "device", "wifi", "connect", &ssid, "password", &pass]);
+    let (ssid, input) = (w.selected_ssid.clone(), password_input(&w.password));
+    let saved = w.saved.contains(&ssid);
+    let w = &mut app.svc.wifi_card;
+    w.password_mode = false;
+    w.slow_ssid.clear();
+    clear_password(w);
+    if saved {
+        run_connect(app, &["sh", "-c", SAVED_CONNECT, "sh", &ssid], Some(&input));
+    } else {
+        run_connect(app, &["nmcli", "--ask", "device", "wifi", "connect", &ssid], Some(&input));
+    }
+}
+
+/// A saved network's password connect: $1 is its SSID, the password comes
+/// on stdin (password_input). The first of its profiles that takes a PSK
+/// gets it as nmcli's connection editor reads it - `set`, whose own prompt
+/// reads that line, then `save` - and is then activated, as `device wifi
+/// connect <ssid> password <pw>` did: with --ask alone NetworkManager first
+/// retries the saved (old) PSK for its auth retries. The editor gets no
+/// `quit`: at the end of its input it exits without writing the lines it
+/// read to ~/.cache/nmcli-history, which `quit` does. It prints a failure
+/// as "Error: ...", after a BEL for each Ctrl+U on an empty line (readline's
+/// bell, on stderr). A network saved without such a profile (an open one,
+/// say) connects as a new one does.
+const SAVED_CONNECT: &str = r#"u=
+for c in $(nmcli -g UUID,TYPE connection show </dev/null | sed -n 's/:802-11-wireless$//p'); do
+  [ "$(nmcli -e no -g 802-11-wireless.ssid connection show uuid "$c" </dev/null)" = "$1" ] || continue
+  case $(nmcli -g 802-11-wireless-security.key-mgmt connection show uuid "$c" </dev/null) in wpa-psk|sae) u=$c; break ;; esac
+done
+[ -n "$u" ] || exec nmcli --ask device wifi connect "$1"
+{ echo set 802-11-wireless-security.psk; cat; echo save; } | nmcli connection edit uuid "$u" 2>&1 >/dev/null | grep -q '^[[:cntrl:]]*Error' && exit 1
+exec nmcli connection up uuid "$u" </dev/null"#;
+
+/// What nmcli's prompt reads (a readline line): Ctrl+U first, as a saved
+/// network's prompt comes with its old password filled in; each control
+/// character after Ctrl+V, so it goes in as typed (Tab would complete,
+/// Return end the line); after the line another Ctrl+U, which empties the
+/// prompt a wrong password brings - nmcli then reads nothing there and
+/// exits, instead of sending the filled-in password again.
+fn password_input(password: &str) -> Vec<u8> {
+    let mut input = vec![0x15];
+    for b in password.bytes() {
+        if b < 0x20 || b == 0x7f {
+            input.push(0x16);
+        }
+        input.push(b);
+    }
+    input.extend_from_slice(b"\n\x15");
+    input
 }
 
 // ---- the password field (TextInput, echoMode Password) ----
@@ -477,7 +600,7 @@ pub fn draw(ui: &mut Ui, w: f32, svc: &Services, busy: bool) {
         right += 0.0;
     }
     let name = if busy {
-        format!("{}…", wc.selected_ssid)
+        format!("{}…", wc.connect_ssid)
     } else if wc.password_mode {
         wc.selected_ssid.clone()
     } else if wired {
@@ -557,7 +680,7 @@ pub fn draw(ui: &mut Ui, w: f32, svc: &Services, busy: bool) {
     let list = ui.list_begin(ROW, x0 + 4.0, y + 4.0, cw - 8.0, rows, wc.networks.len(), m.row, 2.0, sig, |_| true);
     for (i, (ssid, signal, security)) in wc.networks.iter().enumerate() {
         let ry = list.row_y(i);
-        let is_connecting = busy && *ssid == wc.selected_ssid;
+        let is_connecting = busy && *ssid == wc.connect_ssid;
         let lit = *ssid == svc.wifi.ssid || is_connecting;
         let tint = if is_connecting { t.col_alert } else { t.col_accent };
         crate::cards::console_row_full(
@@ -586,7 +709,7 @@ pub fn activate(app: &mut App, code: u32) {
             // Through the connect command: the widget is `connecting` while
             // it runs (ПОДКЛЮЧЕНИЕ, the icon blinks), it is skipped while a
             // connect runs, and the same exit handler follows.
-            run_connect(app, &["sh", "-c", "nmcli -t -f DEVICE,TYPE,STATE device | awk -F: '$2 == \"wifi\" && $3 == \"connected\" { print $1 }' | while IFS= read -r d; do nmcli device disconnect \"$d\"; done"]);
+            run_connect(app, &["sh", "-c", "nmcli -t -f DEVICE,TYPE,STATE device | awk -F: '$2 == \"wifi\" && $3 == \"connected\" { print $1 }' | while IFS= read -r d; do nmcli device disconnect \"$d\"; done"], None);
         }
         INPUT => {
             // A press gives the field the focus and puts the cursor where it

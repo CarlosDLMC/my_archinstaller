@@ -155,7 +155,23 @@ fn reload(app: &mut App) {
             c.entries_gen += 1;
             model_reset(app);
         }
-        changed(app);
+        // A delete puts the selection back at its index (remove()): after
+        // the bottom entry that is one past the end of the shorter list, and
+        // nothing was selected - the preview said «Ничего не найдено», Enter
+        // and Ctrl+Delete did nothing - until an arrow key. The last entry
+        // is selected instead and kept in view, as an arrow key does. A list
+        // scrolled to its end is a row shorter after any delete: the view
+        // moves back within it, with no empty row left at the bottom.
+        let n = app.svc.clip.filtered().len();
+        let last = n.saturating_sub(1);
+        if app.svc.clip.selected > last {
+            app.svc.clip.selected = last;
+            position_view(app);
+        } else if app.svc.clip.scroll > max_scroll(n) {
+            position_view(app);
+        } else {
+            changed(app);
+        }
     });
 }
 
@@ -410,7 +426,8 @@ fn pump(app: &mut App) {
 }
 
 /// Decode off the main thread at a fixed source size (96 x 96 for a row's
-/// thumbnail, 900 x 700 for the preview), then upload.
+/// thumbnail, 900 x 700 for the preview; times the output's scale on a
+/// scaled one, whose boxes have that many more pixels), then upload.
 fn load_textures(app: &mut App) {
     let c = &app.svc.clip;
     if !c.open {
@@ -430,10 +447,12 @@ fn load_textures(app: &mut App) {
         }
     }
     let max = app.gpu.as_ref().map_or(4096, |g| g.device.limits().max_texture_dimension_2d);
+    let k = app.osd(OsdKind::Clipboard).map_or(1.0, |o| app.output_scale(&o.output));
+    let (preview_size, thumb_size) = (((900.0 * k) as u32, (700.0 * k) as u32), ((96.0 * k) as u32, (96.0 * k) as u32));
     for (id, path, preview) in jobs {
         app.svc.clip.loading_tex.push(format!("{}{id}", if preview { 'p' } else { 't' }));
         app.background(
-            move || (id.clone(), preview, decode(&path, if preview { (900, 700) } else { (96, 96) }, !preview, max)),
+            move || (id.clone(), preview, decode(&path, if preview { preview_size } else { thumb_size }, !preview, max)),
             |app, (id, preview, img)| {
                 let c = &mut app.svc.clip;
                 c.loading_tex.retain(|k| *k != format!("{}{id}", if preview { 'p' } else { 't' }));

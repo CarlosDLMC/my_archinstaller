@@ -1,7 +1,7 @@
 //! The bar's runtime helpers on App: child processes (collected or
 //! detached), timers, and fd/socket sources for the event loop.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -113,12 +113,30 @@ impl App {
     /// line, and an exit callback (`on_exit`, once both streams are closed
     /// and it is reaped).
     pub fn spawn_stream(&mut self, tag: &str, argv: &[&str], on_out: fn(&mut App, &str), on_err: Option<fn(&mut App, &str)>, on_exit: Option<fn(&mut App)>) {
+        self.stream_child(tag, argv, None, on_out, on_err, move |app, _| {
+            if let Some(f) = on_exit {
+                f(app);
+            }
+        });
+    }
+
+    /// spawn_stream with `input` written to the helper's stdin, which is then
+    /// closed - the way to hand it a secret: a command line is readable by
+    /// every process (/proc/PID/cmdline) - and `on_exit` told whether it
+    /// exited with status 0.
+    pub fn spawn_stream_input(&mut self, tag: &str, argv: &[&str], input: &[u8], on_out: fn(&mut App, &str), on_err: Option<fn(&mut App, &str)>, on_exit: fn(&mut App, bool)) {
+        self.stream_child(tag, argv, Some(input), on_out, on_err, on_exit);
+    }
+
+    /// Both of the above: `input`, if any, goes to its stdin.
+    fn stream_child(&mut self, tag: &str, argv: &[&str], input: Option<&[u8]>, on_out: fn(&mut App, &str), on_err: Option<fn(&mut App, &str)>, on_exit: impl Fn(&mut App, bool) + Clone + 'static) {
         if self.running.contains_key(tag) {
             return;
         }
         let mut cmd = Command::new(argv[0]);
         let stderr = if on_err.is_some() { Stdio::piped() } else { Stdio::null() };
-        cmd.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(stderr);
+        let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
+        cmd.args(&argv[1..]).stdin(stdin).stdout(Stdio::piped()).stderr(stderr);
         unsafe {
             cmd.pre_exec(|| {
                 // Its own process group, for kill().
@@ -128,11 +146,22 @@ impl App {
             });
         }
         let Ok(mut child) = cmd.spawn() else {
-            if let Some(f) = on_exit {
-                f(self);
-            }
+            on_exit(self, false);
             return;
         };
+        // Written at once and never waited on: what does not fit in the pipe
+        // (64 KiB) is dropped - a helper that reads less than all of it
+        // (nmcli reads a line) must not hang the bar.
+        if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+            unsafe {
+                let fl = libc::fcntl(stdin.as_raw_fd(), libc::F_GETFL);
+                libc::fcntl(stdin.as_raw_fd(), libc::F_SETFL, fl | libc::O_NONBLOCK);
+            }
+            let mut rest = input;
+            while let Ok(n @ 1..) = stdin.write(rest) {
+                rest = rest.get(n..).unwrap_or_default();
+            }
+        }
         self.running.insert(tag.into(), (Instant::now(), child.id()));
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take();
@@ -152,6 +181,7 @@ impl App {
             }
             let tag = tag.to_string();
             let state = state.clone();
+            let on_exit = on_exit.clone();
             let mut buf = Vec::new();
             let src = Generic::new(Stream(reader, fd), Interest::READ, Mode::Level);
             let _ = self.handle.insert_source(src, move |_, out, app: &mut App| {
@@ -163,16 +193,14 @@ impl App {
                     }
                     match r {
                         Ok(0) | Err(_) => {
+                            // The last stream: reaped, and whether it exited with 0.
                             let last = {
                                 let mut st = state.borrow_mut();
                                 st.1 -= 1;
                                 if st.1 == 0 {
-                                    if let Some(mut c) = st.0.take() {
-                                        let _ = c.wait();
-                                    }
-                                    true
+                                    Some(st.0.take().and_then(|mut c| c.wait().ok()).is_some_and(|s| s.success()))
                                 } else {
-                                    false
+                                    None
                                 }
                             };
                             if !buf.is_empty() {
@@ -180,11 +208,9 @@ impl App {
                                 buf.clear();
                                 on_line(app, &line);
                             }
-                            if last {
+                            if let Some(ok) = last {
                                 app.running.remove(&tag);
-                                if let Some(f) = on_exit {
-                                    f(app);
-                                }
+                                on_exit(app, ok);
                             }
                             return Ok(PostAction::Remove);
                         }
@@ -202,19 +228,21 @@ impl App {
     }
 
     /// Watches a directory (inotify): `changed(app, name)` for each file in
-    /// it that is written, created, moved in or removed.
+    /// it that is written, created, moved in or removed. Moved away or
+    /// deleted (copy.sh moves the old one aside as its backup), it is
+    /// watched again once its path is back - its parent is watched for that
+    /// meanwhile - and each file in it counts as changed then: any may have,
+    /// unseen.
     pub fn watch_dir(&mut self, dir: &str, changed: fn(&mut App, &str)) {
         let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
         if fd < 0 {
             return;
         }
-        let Ok(c) = std::ffi::CString::new(dir) else { return };
-        let mask = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE | libc::IN_DELETE;
-        if unsafe { libc::inotify_add_watch(fd, c.as_ptr(), mask) } < 0 {
-            unsafe { libc::close(fd) };
-            return;
-        }
+        // Owns the fd from here: it closes on every way out.
         let file = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+        let dir = dir.to_string();
+        let base = std::path::Path::new(&dir).file_name().map(|b| b.to_string_lossy().into_owned()).unwrap_or_default();
+        let Some(mut watch) = watch_path(fd, &dir) else { return };
         let _ = self.handle.insert_source(Generic::new(file, Interest::READ, Mode::Level), move |_, f, app: &mut App| {
             let mut buf = [0u8; 4096];
             loop {
@@ -222,11 +250,34 @@ impl App {
                     Ok(n) if n > 0 => {
                         let mut off = 0;
                         while off + 16 <= n {
-                            let len = u32::from_ne_bytes([buf[off + 12], buf[off + 13], buf[off + 14], buf[off + 15]]) as usize;
-                            let name = &buf[off + 16..(off + 16 + len).min(n)];
-                            let name = String::from_utf8_lossy(name.split(|b| *b == 0).next().unwrap_or(&[])).into_owned();
-                            changed(app, &name);
+                            let field = |at: usize| buf.get(off + at..off + at + 4).and_then(|b| <[u8; 4]>::try_from(b).ok()).map_or(0, u32::from_ne_bytes);
+                            let (wd, mask, len) = (field(0) as i32, field(4), field(12) as usize);
+                            let name = buf.get(off + 16..(off + 16 + len).min(n)).unwrap_or_default();
+                            let name = String::from_utf8_lossy(name.split(|b| *b == 0).next().unwrap_or_default()).into_owned();
                             off += 16 + len;
+                            let lost = match watch {
+                                Watch::Dir(w) if w == wd => {
+                                    let gone = mask & (libc::IN_MOVE_SELF | libc::IN_DELETE_SELF | libc::IN_IGNORED) != 0;
+                                    if !gone {
+                                        changed(app, &name);
+                                    }
+                                    gone
+                                }
+                                // The name is back, or the parent went too.
+                                Watch::Parent(p) if p == wd => name == base || mask & libc::IN_IGNORED != 0,
+                                // A watch removed below, or the queue overflowed.
+                                _ => false,
+                            };
+                            if lost {
+                                // The old watch goes: a moved directory's would follow it.
+                                let (Watch::Dir(old) | Watch::Parent(old)) = watch;
+                                unsafe { libc::inotify_rm_watch(fd, old) };
+                                let Some(w) = watch_path(fd, &dir) else { return Ok(PostAction::Remove) };
+                                watch = w;
+                                if let Watch::Dir(_) = w {
+                                    each_file(app, &dir, changed);
+                                }
+                            }
                         }
                     }
                     _ => return Ok(PostAction::Continue),
@@ -385,6 +436,46 @@ impl App {
             }
             Ok(PostAction::Continue)
         });
+    }
+}
+
+/// What a watch_dir watch is on: the directory, or its parent while the
+/// directory is gone.
+#[derive(Clone, Copy)]
+enum Watch {
+    Dir(i32),
+    Parent(i32),
+}
+
+/// A watch on `dir`; with no such directory, one on its parent for the
+/// name to come back. None when neither can be watched.
+fn watch_path(fd: std::os::fd::RawFd, dir: &str) -> Option<Watch> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir).ok()?;
+    let mask = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVE_SELF | libc::IN_DELETE_SELF | libc::IN_ONLYDIR;
+    let add = || unsafe { libc::inotify_add_watch(fd, c.as_ptr(), mask) };
+    let wd = add();
+    if wd >= 0 {
+        return Some(Watch::Dir(wd));
+    }
+    let parent = std::ffi::CString::new(std::path::Path::new(dir).parent()?.as_os_str().as_bytes()).ok()?;
+    let pw = unsafe { libc::inotify_add_watch(fd, parent.as_ptr(), libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_ONLYDIR) };
+    // It may have come back before the parent was watched.
+    let wd = add();
+    if wd >= 0 {
+        if pw >= 0 {
+            unsafe { libc::inotify_rm_watch(fd, pw) };
+        }
+        return Some(Watch::Dir(wd));
+    }
+    (pw >= 0).then_some(Watch::Parent(pw))
+}
+
+/// `changed` for each file in `dir`.
+fn each_file(app: &mut App, dir: &str, changed: fn(&mut App, &str)) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        changed(app, &e.file_name().to_string_lossy());
     }
 }
 

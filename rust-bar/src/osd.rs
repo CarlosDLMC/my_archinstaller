@@ -272,6 +272,7 @@ pub fn show(app: &mut App, p: OpenParams) {
     });
     let surface = app.compositor.create_surface(&app.qh);
     let layer = app.layer_shell.create_layer_surface(&app.qh, surface, Layer::Overlay, Some(p.namespace), Some(&output));
+    let scale = app.surface_scale(layer.wl_surface());
     // The overlay is laid out in its screen's layout size and shown at the
     // screen's zoom (Win::zoom): its place, size and input region go to the
     // compositor in the screen's own pixels.
@@ -310,7 +311,7 @@ pub fn show(app: &mut App, p: OpenParams) {
         kind: p.kind,
         output,
         screen: (sw, sh),
-        win: Win::zoomed(layer, p.size.0, p.size.1, zoom),
+        win: Win::zoomed(layer, p.size.0, p.size.1, zoom, scale),
         dim,
         dim_color: p.dim.unwrap_or(Color::TRANSPARENT),
         st: OsdState::default(),

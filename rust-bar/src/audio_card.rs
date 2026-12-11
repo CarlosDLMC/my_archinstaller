@@ -13,7 +13,9 @@ use crate::pw::{Audio, NodeInfo};
 use crate::services::Services;
 use crate::text::Line;
 use crate::theme::{self, Theme, FONT_SIZE};
+use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
 use wayland_client::protocol::{wl_subsurface::WlSubsurface, wl_surface::WlSurface};
+use wayland_client::QueueHandle;
 
 pub const OUT_MUTE: u32 = 1;
 pub const OUT_SLIDER: u32 = 2;
@@ -349,6 +351,17 @@ pub struct MeterWin {
     pub live: bool,
     /// What its last frame was painted with besides the level (meter_look).
     pub look: Option<MeterLook>,
+    /// The scale of the card's last frame (an output's scale, Win::buffer_scale),
+    /// which its frames are drawn at; and the place and scale its last frame
+    /// was drawn for.
+    pub scale: f32,
+    drawn: ((i32, i32), f32),
+    /// At a scale other than 1 its buffer is shown at its size the card's way
+    /// (app::Scale): a viewport, made at the first such frame, and the size it
+    /// was given; else the whole buffer scale.
+    viewport: Option<WpViewport>,
+    destination: (i32, i32),
+    buffer_scale: i32,
     /// Synchronized (wl_subsurface.set_sync): its frames wait for the card's
     /// commit - while it takes a place, see place().
     sync: bool,
@@ -373,7 +386,12 @@ impl MeterWin {
         }
         surface.commit();
         // A new subsurface is synchronized; place() lets it go once placed.
-        Some(MeterWin { surface, sub, gpu: None, pos: (i32::MIN, i32::MIN), frac: (0.0, 0.0), size: (0, 0), width: 0.0, live: false, look: None, sync: true, dirty: true, frame_pending: false })
+        Some(MeterWin { surface, sub, gpu: None, pos: (i32::MIN, i32::MIN), frac: (0.0, 0.0), size: (0, 0), width: 0.0, live: false, look: None, scale: 1.0, drawn: ((i32::MIN, i32::MIN), 1.0), viewport: None, destination: (0, 0), buffer_scale: 1, sync: true, dirty: true, frame_pending: false })
+    }
+
+    /// Its place on the card's surface (whole pixels).
+    pub fn pos(&self) -> (i32, i32) {
+        self.pos
     }
 
     /// Puts the surface's corner at the whole pixel under (x, y) of the
@@ -390,16 +408,18 @@ impl MeterWin {
     }
 
     /// Follows the card's last draw: the meter at (x, y), w wide on the card's
-    /// surface, or out of view. True when the card must be drawn again (the
-    /// segments move between the two surfaces, or the new place needs the
-    /// card's next commit). Its own frame is redrawn only if it changes.
-    pub fn place(&mut self, at: Option<(f32, f32, f32)>) -> bool {
+    /// surface, or out of view, drawn at scale k. True when the card must be
+    /// drawn again (the segments move between the two surfaces, or the new
+    /// place needs the card's next commit). Its own frame is redrawn only if
+    /// it changes.
+    pub fn place(&mut self, at: Option<(f32, f32, f32)>, k: f32) -> bool {
         // This follows a card commit: a place taken before it has shown, and
         // the meter's own frames go out at once again (set_desync).
         if self.sync {
             self.sub.set_desync();
             self.sync = false;
         }
+        self.scale = k;
         let Some((x, y, w)) = at else {
             let was = self.live;
             self.live = false;
@@ -424,14 +444,61 @@ impl MeterWin {
             (self.frac, self.size, self.width, self.live) = (frac, size, w, true);
             self.dirty = true;
         }
+        // At a scale other than 1 the segments' screen pixels depend on the
+        // one the surface starts on (App::draw_meter): a new place or scale
+        // is drawn again. At 1 a frame fits any whole-pixel place.
+        if self.drawn != (self.pos, k) && (k != 1.0 || self.drawn.1 != 1.0) {
+            self.dirty = true;
+        }
         card
+    }
+
+    /// The buffer of a frame at `scale`: its size at 1; at another scale the
+    /// screen pixels the surface covers, from the one under its corner to the
+    /// one under its far corner as the compositor rounds them, so the buffer
+    /// lies on them one to one.
+    pub fn buffer_size(&self) -> (u32, u32) {
+        let (w, h) = (self.size.0.max(1), self.size.1.max(1));
+        let k = self.scale;
+        if k == 1.0 {
+            return (w, h);
+        }
+        let px = |at: i32, len: u32| ((k * (at as f32 + len as f32)).round() - (k * at as f32).round()).max(1.0) as u32;
+        (px(self.pos.0, w), px(self.pos.1, h))
+    }
+
+    /// Before its frame is presented (the commit takes these): at a scale
+    /// other than 1 the buffer is shown at the surface's size - through a
+    /// viewport when there is `viewporter` (the card has a fractional
+    /// scale), else with the whole buffer scale. Nothing for a surface that
+    /// has only been at 1.
+    pub fn apply_scale(&mut self, viewporter: Option<&WpViewporter>, qh: &QueueHandle<App>) {
+        let k = self.scale;
+        if let Some(vp) = viewporter {
+            if self.viewport.is_none() && k != 1.0 {
+                self.viewport = Some(vp.get_viewport(&self.surface, qh, ()));
+            }
+            let dest = (self.size.0.max(1) as i32, self.size.1.max(1) as i32);
+            if let Some(v) = self.viewport.as_ref().filter(|_| self.destination != dest) {
+                v.set_destination(dest.0, dest.1);
+                self.destination = dest;
+            }
+        } else if k as i32 != self.buffer_scale {
+            self.buffer_scale = k as i32;
+            self.surface.set_buffer_scale(self.buffer_scale);
+        }
+        self.drawn = (self.pos, k);
     }
 }
 
 impl Drop for MeterWin {
     fn drop(&mut self) {
-        // The swapchain goes before the surface it presents to.
+        // The swapchain goes before the surface it presents to, and so does
+        // the viewport.
         self.gpu = None;
+        if let Some(v) = self.viewport.take() {
+            v.destroy();
+        }
         self.sub.destroy();
         self.surface.destroy();
     }

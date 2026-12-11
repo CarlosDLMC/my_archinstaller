@@ -1267,7 +1267,10 @@ fn load_visible(app: &mut App) {
     for id in gone {
         forget_card(app, &id);
     }
-    let (target_h, max) = (g.card_h as u32, max_texture(app));
+    // On a scaled output the card has that many more pixels: sourceSize at
+    // the output's scale, so the pictures stay sharp.
+    let k = app.osd(OsdKind::Wallpaper).map_or(1.0, |o| app.output_scale(&o.output));
+    let (target_h, max) = ((g.card_h * k) as u32, max_texture(app));
     for (id, path) in jobs {
         let cancel = Cancel::default();
         app.svc.wall.loading.insert(id.clone(), cancel.clone());
@@ -1323,6 +1326,12 @@ fn fit_texture(img: image::RgbaImage, max: u32) -> Decoded {
 fn decode_height(path: &std::path::Path, h: u32, max: u32) -> Option<Decoded> {
     let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?.to_rgba8();
     let (iw, ih) = img.dimensions();
+    // A picture with no pixels (a GIF or PNM header can say 640 x 0, and
+    // the decoder takes it) counts as one that does not decode: there is
+    // nothing to scale or crop, and a zero-size texture is a wgpu error.
+    if iw == 0 || ih == 0 {
+        return None;
+    }
     let img = if ih > h {
         let nw = ((iw as f32 * h as f32 / ih as f32).round() as u32).max(1);
         crate::gpu::scale(img, nw, h)
@@ -1336,6 +1345,10 @@ fn decode_height(path: &std::path::Path, h: u32, max: u32) -> Option<Decoded> {
 fn decode_cover(path: &std::path::Path, w: u32, h: u32, max: u32) -> Option<Decoded> {
     let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?.to_rgba8();
     let (iw, ih) = img.dimensions();
+    // As in decode_height: no pixels, no picture.
+    if iw == 0 || ih == 0 {
+        return None;
+    }
     let s = (w as f32 / iw as f32).max(h as f32 / ih as f32);
     let img = if s < 1.0 {
         crate::gpu::scale(img, ((iw as f32 * s).round() as u32).max(1), ((ih as f32 * s).round() as u32).max(1))
@@ -1648,6 +1661,7 @@ fn start_reveal(app: &mut App, it: Item) {
     for (output, sw, sh) in outputs {
         let surface = app.compositor.create_surface(&app.qh);
         let layer = app.layer_shell.create_layer_surface(&app.qh, surface, Layer::Bottom, Some("rust-bar:wallpaper-reveal"), Some(&output));
+        let scale = app.surface_scale(layer.wl_surface());
         layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
         layer.set_exclusive_zone(-1);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -1656,9 +1670,12 @@ fn start_reveal(app: &mut App, it: Item) {
         }
         layer.commit();
         let i = app.reveals.len();
-        app.reveals.push(RevealWin { win: Win::new(layer, sw as u32, sh as u32), tex: None, reported: false });
+        app.reveals.push(RevealWin { win: Win::new(layer, sw as u32, sh as u32, scale), tex: None, reported: false });
         let path = path_of(&it.src);
-        let (w, h) = (sw as u32, sh as u32);
+        // The screen's own pixels: on a scaled output that is its size at
+        // the scale.
+        let k = app.output_scale(&output);
+        let (w, h) = ((sw * k) as u32, (sh * k) as u32);
         let cancel = cancel.clone();
         app.background(
             move || {

@@ -162,8 +162,9 @@ impl Painter<'_> {
         self.scene.multiply_opacity(0.45);
         // One whole screen pixel, the one under the line's centre: scaled
         // down (ui < 1) a 1-unit line is under a pixel wide and, unsmoothed,
-        // vanished whenever it fell between two pixel centres.
-        let s = self.ui;
+        // vanished whenever it fell between two pixel centres. A unit is ui
+        // screen pixels, times the output's scale on a scaled one.
+        let s = self.ui * self.scene.output_scale;
         let px = ((x + 6.0 + 0.5) * s).floor();
         self.scene.fill(px / s, ((DESIGN_HEIGHT - h) / 2.0).round(), 1.0 / s, h, self.theme.col_separator);
         self.scene.restore();

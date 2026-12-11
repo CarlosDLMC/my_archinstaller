@@ -50,6 +50,8 @@ struct Session {
     stream: UnixStream,
     token: Option<RegistrationToken>,
     buf: Vec<u8>,
+    /// PAM sent a supplementary line since its last prompt (supplementary()).
+    lines_since_prompt: bool,
 }
 
 /// The authentication flow: the active request and what the helper last asked.
@@ -95,9 +97,11 @@ fn session_id() -> Option<String> {
             return Some(id);
         }
     }
-    // A process inside a logind session sits in its session-N.scope.
+    // A process inside a logind session sits in its session-N.scope. The
+    // file's lines end in a newline, which kept ".scope" from matching: the
+    // parts are split at it too.
     let cg = std::fs::read_to_string("/proc/self/cgroup").ok()?;
-    cg.split('/').find_map(|p| p.strip_prefix("session-").and_then(|s| s.strip_suffix(".scope")).map(|s| s.trim().to_string()))
+    cg.split(['/', '\n']).find_map(|p| p.strip_prefix("session-").and_then(|s| s.strip_suffix(".scope")).map(str::to_string))
 }
 
 fn user_name(uid: u32) -> Option<String> {
@@ -123,7 +127,10 @@ pub fn start(app: &mut App) {
         return;
     }
     let Ok(mut ch) = Channel::get_private(BusType::System) else { return };
-    let Some(msg) = register_msg() else { return };
+    let Some(msg) = register_msg() else {
+        eprintln!("rust-bar: polkit agent not registered: no session id (no XDG_SESSION_ID, no session scope)");
+        return;
+    };
     match ch.send_with_reply_and_block(msg, Duration::from_secs(5)) {
         Ok(_) => app.svc.polkit.registered = true,
         Err(e) => {
@@ -323,7 +330,7 @@ fn setup_session(app: &mut App) {
     let _ = stream.set_nonblocking(true);
     let token = app.watch_fd(stream.as_raw_fd(), helper_ready);
     if let Some(f) = app.svc.polkit.flow.as_mut() {
-        f.session = Some(Session { stream, token, buf: Vec::new() });
+        f.session = Some(Session { stream, token, buf: Vec::new(), lines_since_prompt: false });
     }
 }
 
@@ -451,6 +458,9 @@ fn request(app: &mut App, prompt: &str, echo: bool) {
         f.response_visible = echo;
         // A prompt ends the checking state.
         p.checking = false;
+        if let Some(s) = f.session.as_mut() {
+            s.lines_since_prompt = false;
+        }
     }
     // Enabled again, the field gets the focus back: focusInEvent shows the
     // cursor and starts its blink over (QQuickTextInputPrivate::
@@ -461,10 +471,24 @@ fn request(app: &mut App, prompt: &str, echo: bool) {
     redraw(app);
 }
 
+/// PAM's info and error lines. Those between two of its prompts show
+/// together - pam_faillock's lock notice is two, the failed logins and the
+/// minutes left - and a line after a prompt, or in a new conversation,
+/// starts them over. They are about this attempt: the last one's failure
+/// line goes, which hid them.
 fn supplementary(app: &mut App, msg: &str, is_error: bool) {
-    if let Some(f) = app.svc.polkit.flow.as_mut() {
-        f.supplementary = msg.into();
-        f.supplementary_is_error = is_error;
+    let p = &mut app.svc.polkit;
+    if let Some(f) = p.flow.as_mut() {
+        let more = f.session.as_mut().is_some_and(|s| std::mem::replace(&mut s.lines_since_prompt, true));
+        if more {
+            f.supplementary.push('\n');
+            f.supplementary.push_str(msg);
+            f.supplementary_is_error |= is_error;
+        } else {
+            f.supplementary = msg.into();
+            f.supplementary_is_error = is_error;
+        }
+        p.error.clear();
     }
     redraw(app);
 }
@@ -483,7 +507,10 @@ fn completed(app: &mut App, gained: bool) {
     } else if f.cancelled {
         finish(app);
     } else {
-        app.svc.polkit.error = "Неверный пароль - попробуйте ещё раз".into();
+        // Not "wrong password": while pam_faillock has the account locked
+        // the right one fails too, and the new conversation's lock notice
+        // (supplementary()) says why.
+        app.svc.polkit.error = "Не удалось - попробуйте ещё раз".into();
         app.svc.polkit.checking = false;
         setup_session(app);
         redraw(app);

@@ -101,10 +101,15 @@ fn has_bluetooth() -> bool {
         || any("/sys/class/rfkill", &|e| std::fs::read_to_string(e.path().join("type")).map_or(false, |t| t.trim() == "bluetooth"))
 }
 
+// The bluetoothctl reads run under `timeout 3`: with bluetoothd stopped -
+// which the card's own OFF does - bluetoothctl waits for it as long as it
+// takes, and a read still waiting kept its tag, so every later one was
+// dropped. bluetoothctl's own --timeout is no use: it always waits it out.
+
 /// `bluetoothctl show`: powered when "Powered: yes" is anywhere in it - a
 /// grep for the Powered and Name lines finds the same, so no shell or grep.
 fn bt_status(app: &mut App) {
-    app.spawn("bt-status", &["bluetoothctl", "show"], |app, d| {
+    app.spawn("bt-status", &["timeout", "3", "bluetoothctl", "show"], |app, d| {
         app.svc.pult.bt_powered = d.stdout.contains("Powered: yes");
         redraw(app);
     });
@@ -113,7 +118,7 @@ fn bt_status(app: &mut App) {
 /// `bluetoothctl info`, filtered here as `grep -E 'Name|Connected' | head -2`
 /// would: whether a device is connected, and its name.
 fn bt_connected(app: &mut App) {
-    app.spawn("bt-connected", &["bluetoothctl", "info"], |app, d| {
+    app.spawn("bt-connected", &["timeout", "3", "bluetoothctl", "info"], |app, d| {
         let out: Vec<&str> = d.stdout.lines().filter(|l| l.contains("Name") || l.contains("Connected")).take(2).collect();
         let p = &mut app.svc.pult;
         if out.iter().any(|l| l.contains("Connected: yes")) {
@@ -163,15 +168,22 @@ fn parse_devices(out: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// `bluetoothctl devices Paired`. A read that failed (cut off, bluetoothd
+/// stopped) keeps the list: the devices are still paired, and switched on
+/// again the card lists them at once rather than «Нет сопряжённых
+/// устройств» until the ON chain is through.
 fn bt_devices(app: &mut App) {
-    app.spawn("bt-devices", &["bluetoothctl", "devices", "Paired"], |app, d| {
+    app.spawn("bt-devices", &["timeout", "3", "bluetoothctl", "devices", "Paired"], |app, d| {
+        if !d.ok {
+            return;
+        }
         set_list(app, false, parse_devices(&d.stdout));
         redraw(app);
     });
 }
 
 fn bt_found(app: &mut App) {
-    app.spawn("bt-found", &["bluetoothctl", "devices"], |app, d| {
+    app.spawn("bt-found", &["timeout", "3", "bluetoothctl", "devices"], |app, d| {
         let p = &app.svc.pult;
         let paired: Vec<&String> = p.bt_devices.iter().map(|d| &d.0).collect();
         // Unnamed devices show their MAC (with dashes) as the name: skip those.
@@ -188,6 +200,11 @@ fn set_bluetooth(app: &mut App, on: bool) {
     if on {
         app.exec_detached(&["blueman-applet"]);
     } else {
+        // Off, no device stays connected: the row drops it now, with the
+        // switch, not once the reads after the chain find bluetoothd gone.
+        let p = &mut app.svc.pult;
+        p.bt_connected = false;
+        p.bt_connected_device.clear();
         stop_scan(app);
         app.exec_detached(&["sh", "-c", "killall blueman-applet blueman-tray 2>/dev/null || true"]);
     }

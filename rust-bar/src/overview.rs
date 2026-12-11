@@ -645,6 +645,8 @@ fn load_icons(app: &mut App) {
     let monitors = app.svc.mango.monitors.clone();
     for m in &monitors {
         let g = geo(m);
+        // In the screen's own pixels on a scaled output (draw_osd's `want`).
+        let k = app.strips.iter().find(|s| s.name == m.name).map_or(1.0, |s| s.win.buffer_scale());
         for (c, _) in visible(&app.svc.overview, m, &g) {
             let o = &mut app.svc.overview;
             if !o.names.contains_key(&c.appid) {
@@ -652,7 +654,7 @@ fn load_icons(app: &mut App) {
                 o.names.insert(c.appid.clone(), name);
             }
             let Some(name) = o.names.get(&c.appid).cloned() else { continue };
-            let size = icon_size(&c, m, &g).round() as u32;
+            let size = (icon_size(&c, m, &g) * k).round() as u32;
             if o.icons.get(&name).map_or(false, |by| by.contains_key(&size)) || !o.icon_loading.insert((name.clone(), size)) {
                 continue;
             }
@@ -893,10 +895,11 @@ pub fn draw_osd(ui: &mut Ui<OsdState>, screen: u8, panel: (f32, f32, f32, f32), 
         let hovered = o.hovered == Some((screen, c.id));
         let wash = if pressed { wa(0.22) } else if hovered { wa(0.12) } else { wa(0.0) };
         ui.scene.rect(x, y, w, h, wash, 0.0, 1.0, Color { a: 0.3, ..t.col_grey }, false);
-        // The icon at its size; until that is rendered, the closest one there
-        // is, so a new tile never blinks without its icon.
+        // The icon at its size (in the screen's pixels, on a scaled output);
+        // until that is rendered, the closest one there is, so a new tile
+        // never blinks without its icon.
         let s = icon_size(c, m, &g);
-        let want = s.round() as u32;
+        let want = (s * ui.scene.output_scale).round() as u32;
         let tex = o.names.get(&c.appid).and_then(|n| o.icons.get(n)).and_then(|by| match by.get(&want) {
             Some(t) => *t,
             None => by.iter().filter_map(|(k, t)| t.map(|t| (k.abs_diff(want), t))).min_by_key(|e| e.0).map(|e| e.1),

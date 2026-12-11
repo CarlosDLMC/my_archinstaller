@@ -276,7 +276,9 @@ fn apply_status(app: &mut App, out: &str) {
 
 /// refresh(): the status, connectivity / radio / active profile. The
 /// profile the DNS keys change: the wired one while a cable is connected
-/// (the radio is off then), else the Wi-Fi one.
+/// (the radio is off then), else the Wi-Fi one. It is kept by its UUID:
+/// terse output escapes ':' and '\' in a name, so a profile named after an
+/// SSID with a ':' in it was an "unknown connection" to nmcli.
 fn refresh(app: &mut App) {
     if !is_open(app) {
         return;
@@ -284,7 +286,7 @@ fn refresh(app: &mut App) {
     run_status(app);
     let cmd = "printf 'connectivity\\t%s\\n' \"$(nmcli -t -f CONNECTIVITY general 2>/dev/null)\"; \
                printf 'radio\\t%s\\n' \"$(nmcli -t -f WIFI radio 2>/dev/null)\"; \
-               a=$(nmcli -t -f NAME,TYPE connection show --active 2>/dev/null); \
+               a=$(nmcli -t -f UUID,TYPE connection show --active 2>/dev/null); \
                printf 'active\\t%s\\n' \"$({ printf '%s\\n' \"$a\" | grep ':802-3-ethernet$'; printf '%s\\n' \"$a\" | grep ':802-11-wireless$'; } | head -1 | sed 's/:802-[^:]*$//')\"";
     app.spawn("net-general", &["sh", "-c", cmd], |app, d| {
         let n = &mut app.svc.net;
@@ -321,11 +323,11 @@ fn set_dns(app: &mut App, servers: &str) {
     }
     let n = shq(&app.svc.net.active_conn);
     let cmd = if servers.is_empty() {
-        format!("nmcli connection modify {n} ipv4.ignore-auto-dns no ipv4.dns ''")
+        format!("nmcli connection modify uuid {n} ipv4.ignore-auto-dns no ipv4.dns ''")
     } else {
-        format!("nmcli connection modify {n} ipv4.ignore-auto-dns yes ipv4.dns {}", shq(servers))
+        format!("nmcli connection modify uuid {n} ipv4.ignore-auto-dns yes ipv4.dns {}", shq(servers))
     };
-    run(app, "dns", &format!("{cmd} && nmcli connection up {n}"));
+    run(app, "dns", &format!("{cmd} && nmcli connection up uuid {n}"));
 }
 
 fn launch_speed_phase(app: &mut App, phase: &'static str) {

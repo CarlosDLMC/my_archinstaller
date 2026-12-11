@@ -43,12 +43,13 @@ pub fn create(app: &mut App, output: WlOutput) {
     let name = app.output_name(&output).unwrap_or_default();
     let surface = app.compositor.create_surface(&app.qh);
     let layer = app.layer_shell.create_layer_surface(&app.qh, surface, Layer::Overlay, Some("rust-bar:crt"), Some(&output));
+    let scale = app.surface_scale(layer.wl_surface());
     layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
     layer.set_exclusive_zone(-1);
     layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
     layer.commit();
     let frame = load(&name);
-    app.crts.push(CrtWin { win: Win::new(layer, 0, 0), frame, tex: None, start: None, done: false });
+    app.crts.push(CrtWin { win: Win::new(layer, 0, 0, scale), frame, tex: None, start: None, done: false });
 }
 
 /// Starts the 30 s safety timer: if the machine has not gone down by then,

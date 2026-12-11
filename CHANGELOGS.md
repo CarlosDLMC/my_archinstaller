@@ -36,6 +36,20 @@ Fixed (2026-12-11, bug hunt - the desktop):
 - Weather: the bar's hourly rows start at the current hour (Open-Meteo's started at midnight whenever its time was not on the hour), and the wttr.in fallback picks its day and row by the location's clock, not this machine's. The lock screen's weather section always has the same seven rows (`—` for a missing visibility or AQI, and in every row with no reading), so the panel no longer slides under its widgets when the bar rewrites the reading mid-lock
 - rofi 2.1 closes a menu on a click outside it and on a right click off its rows; `config.rasi` keeps rofi 2.0's mouse. `RofiFiles.sh` asks pacman with `COLUMNS=` so its keep-list test survives a wrapped Description
 
+Fixed (2026-12-11, bug hunt - the bar):
+
+- A picture with a zero side in `~/Pictures/wallpapers` aborted the bar, and the polkit agent with it
+- The carousel and the overview close with their screen. They stayed open with no window when it went away, and the next SUPER+W or SUPER+A only closed that
+- Wi-Fi card: a click on another network while one connects no longer re-targets the card, and the password is no longer on nmcli's command line: a saved network gets it written into its profile through `nmcli connection edit` on stdin and connects at once, as before, and a new one gets it through `nmcli --ask` on stdin. A saved network that only connects slowly no longer leaves the password view up once it is connected
+- The bar's directory watches come back when the directory is moved away or deleted and made again
+- Network card: the DNS keys address the connection by UUID, so a profile with `:` in its name works
+- Clipboard: after Ctrl+Delete on the bottom entry the selection stays on the list, and after one on another entry with the list scrolled to its end no empty row is left at the bottom
+- ПУЛЬТ: `bluetoothctl` reads run under `timeout 3`, so a stopped bluetoothd cannot hang the card
+- polkit: a failure says «Не удалось - попробуйте ещё раз» rather than claiming a wrong password, and PAM's own lines for a new attempt replace the old failure. Without `XDG_SESSION_ID` the agent finds its session from its cgroup again (a trailing newline broke that), and says so when it has none
+- Text: characters the font lacks that the same fonts hold share one `fc-match`, instead of one blocking run per character, and a lookup that failed is tried again (at most once every 5 s) instead of drawing boxes for the rest of the run. A failed `fc-match` for a font family fell back to DejaVu Sans, which the installer does not ship, and aborted the bar; it falls back to Terminess or a font already loaded
+- Every surface draws at the output's scale (`wp_fractional_scale_v1`, `wp_viewport`): on a screen at 1.25-2, as `DisplayDensity.sh` sets, text, icons and pictures were stretched and blurry. The audio card's level meter redraws only itself there too
+- A Wayland protocol error made the bar spin at full CPU, or exit as if mango had gone away; it exits with an error now, so `StartBar.sh` starts it again
+
 Added (2026-12-11) - while Claude Code works, its spinner speaks Soviet:
 «Выполняю пятилетку», «Сдаю в ОТК», «Стою в очереди», «Считаю на БЭСМ-6» and
 18 more replace its own verbs. `install-scripts/herdr.sh` merges them into
