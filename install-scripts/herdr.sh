@@ -23,12 +23,13 @@
 #   - config/herdr/git-changes/         plugin: ALT+G PyCharm-style commit window
 #   - config/hypr/UserConfigs/UserKeybinds.lua  unbinds ALT+Tab so herdr gets it
 #
-# This script owns four things the dotfiles cannot:
+# This script owns five things the dotfiles cannot:
 #   1. the binary itself
 #   2. the systemd --user unit (it names an absolute ExecStart)
 #   3. rewriting __HOME__ in the copied config.toml
 #   4. registering the agent-notify, agent-awake, agent-order, agent-labels and
 #      git-changes plugins
+#   5. Claude Code's spinner verbs in ~/.claude/settings.json
 #
 # On (3): herdr's [[keys.command]] entries take a command string, and a tracked
 # dotfile cannot contain this machine's $HOME. The dotfiles ship __HOME__ and
@@ -237,6 +238,50 @@ if command -v claude >/dev/null 2>&1; then
     echo "${OK} Herdr claude integration already present." | tee -a "$LOG"
   fi
 fi
+
+# ------------------------------------------------------ claude spinner verbs
+# While Claude Code works, its spinner says what it is doing in Soviet terms
+# («Выполняю пятилетку», «Сдаю в ОТК», «Стою в очереди») instead of its own
+# verbs. Merged into ~/.claude/settings.json, created if missing so a Claude
+# Code installed later starts with them. A file that already has spinnerVerbs
+# is left alone, so a re-run keeps a list changed by hand; so is one that is
+# not valid JSON.
+_rc=0
+python3 - "$HOME/.claude/settings.json" >>"$LOG" 2>&1 <<'PY' || _rc=$?
+import json, os, shutil, sys
+
+VERBS = [
+    "Выполняю пятилетку", "Перевыполняю план", "Согласовываю с Госпланом",
+    "Сдаю в ОТК", "Выдаю на-гора", "Работаю по-стахановски",
+    "Иду на трудовой рекорд", "Тружусь в три смены", "Рационализирую",
+    "Сверяюсь с ГОСТом", "Оформляю в трёх экземплярах", "Пишу объяснительную",
+    "Выбиваю фонды", "Стою в очереди", "Достаю дефицит",
+    "Догоняю и перегоняю Америку", "Перфорирую перфокарты",
+    "Мотаю магнитную ленту", "Считаю на БЭСМ-6", "Шифрую донесение",
+    "Строю коммунизм", "Поехали",
+]
+path = os.path.realpath(sys.argv[1])
+try:
+    with open(path) as f:
+        settings = json.load(f)
+except FileNotFoundError:
+    settings = {}
+if "spinnerVerbs" in settings:
+    sys.exit(3)
+settings["spinnerVerbs"] = {"mode": "replace", "verbs": VERBS}
+os.makedirs(os.path.dirname(path), exist_ok=True)
+with open(path + ".tmp", "w") as f:
+    json.dump(settings, f, ensure_ascii=False, indent=2)
+    f.write("\n")
+if os.path.exists(path):
+    shutil.copymode(path, path + ".tmp")
+os.replace(path + ".tmp", path)
+PY
+case $_rc in
+  0) echo "${OK} Claude Code spinner verbs added to ~/.claude/settings.json." | tee -a "$LOG" ;;
+  3) echo "${OK} Claude Code spinner verbs already set." | tee -a "$LOG" ;;
+  *) echo "${WARN} Could not add the spinner verbs to ~/.claude/settings.json - see $LOG" | tee -a "$LOG" ;;
+esac
 
 # ------------------------------------------------------- $num sidebar daemon
 # Herdr has no built-in workspace-number token, so the sidebar reads a custom

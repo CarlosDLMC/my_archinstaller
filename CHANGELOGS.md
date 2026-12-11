@@ -2,6 +2,12 @@
 
 ## December 2026
 
+Added (2026-12-11) - while Claude Code works, its spinner speaks Soviet:
+«Выполняю пятилетку», «Сдаю в ОТК», «Стою в очереди», «Считаю на БЭСМ-6» and
+18 more replace its own verbs. `install-scripts/herdr.sh` merges them into
+`~/.claude/settings.json` as `spinnerVerbs` (creating the file if needed) and
+leaves a file that already has a list of its own alone.
+
 Added (2026-12-11) - herdr's sidebar gives the agents' states in Russian:
 РАБОТАЕТ, ВЫПОЛНЕНО, БЕЗ ДЕЛА, ЖДЁТ УКАЗАНИЙ, and НЕТ ДАННЫХ when herdr cannot
 tell. A new plugin, `config/herdr/agent-labels`, sets each pane's own labels at

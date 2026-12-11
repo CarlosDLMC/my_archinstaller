@@ -1960,6 +1960,13 @@ past the end.
   `~/.claude/settings.json` that reports the session id, so conversations resume
   into their native sessions after a server restart. Skipped if Claude Code is
   not installed; re-running will not install it twice.
+- **Claude Code's spinner verbs.** `herdr.sh` also writes `spinnerVerbs` into
+  `~/.claude/settings.json`, so while Claude works its spinner says what it is
+  doing in Soviet terms: «Выполняю пятилетку», «Сдаю в ОТК», «Стою в очереди»,
+  «Считаю на БЭСМ-6» and 18 more, instead of its own verbs. Unlike the hook above
+  it does not wait for Claude Code: the file is created if missing, and Claude Code
+  reads it once installed. A file that already has a `spinnerVerbs` list is left
+  alone, so a re-run keeps one changed by hand.
 
 **On a fresh install** Herdr does not autostart and nothing launches it — run
 `herdr` in a terminal. Its keybindings only exist inside that session, so
