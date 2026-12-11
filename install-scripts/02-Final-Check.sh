@@ -437,6 +437,8 @@ if selected herdr; then
         bash -c '"$HOME/.local/bin/herdr" plugin list --json 2>/dev/null | grep -q "\"plugin_id\":\"agent-notify\""'
     check_outcome "the herdr agent-awake plugin is not registered - the screen goes idle (screensaver, lock) while an agent is working (install-scripts/herdr.sh)" \
         bash -c '"$HOME/.local/bin/herdr" plugin list --json 2>/dev/null | grep -q "\"plugin_id\":\"agent-awake\""'
+    check_outcome "the herdr agent-labels plugin is not registered - the sidebar shows the agents' states in English (install-scripts/herdr.sh)" \
+        bash -c '"$HOME/.local/bin/herdr" plugin list --json 2>/dev/null | grep -q "\"plugin_id\":\"agent-labels\""'
     # Every [[keys.command]] entry names a helper script by absolute path, and a
     # binding whose script did not ship does nothing and reports nothing - the
     # same silent failure the __HOME__ check above exists to catch. Reading the

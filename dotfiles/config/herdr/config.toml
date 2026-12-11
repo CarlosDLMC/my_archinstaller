@@ -61,14 +61,14 @@ mauve = "#c77dbb"
 row_gap = 0
 rows = [
   ["state_icon", { token = "workspace", fg = "#bcbec4", bold = true, dim = false }, { token = "tab", fg = "#6f737a", dim = false }],
-  [{ token = "agent", fg = "#bcbec4", bold = true, dim = false }, { token = "state_text", dim = false, rules = [{ equals = "blocked", fg = "#f75464", bold = true }, { equals = "working", fg = "#cf8e6d" }, { equals = "done", fg = "#6aab73", bold = true }, { equals = "idle", fg = "#7a7e85" }, { equals = "unknown", fg = "#4b5059" }] }],
+  [{ token = "agent", fg = "#bcbec4", bold = true, dim = false }, { token = "state_text", dim = false, rules = [{ equals = "blocked", fg = "#f75464", bold = true }, { equals = "ЖДЁТ УКАЗАНИЙ", fg = "#f75464", bold = true }, { equals = "working", fg = "#cf8e6d" }, { equals = "РАБОТАЕТ", fg = "#cf8e6d" }, { equals = "done", fg = "#6aab73", bold = true }, { equals = "ВЫПОЛНЕНО", fg = "#6aab73", bold = true }, { equals = "idle", fg = "#7a7e85" }, { equals = "БЕЗ ДЕЛА", fg = "#7a7e85" }, { equals = "unknown", fg = "#4b5059" }, { equals = "НЕТ ДАННЫХ", fg = "#4b5059" }] }],
 ]
 
 [ui.sidebar.agents.rows_by_agent]
 claude = [
   ["state_icon", { token = "workspace", fg = "#bcbec4", bold = true, dim = false }, { token = "tab", fg = "#6f737a", dim = false }],
   [{ token = "terminal_title_stripped", fg = "#bcbec4", dim = false }],
-  [{ token = "agent", fg = "#bcbec4", bold = true, dim = false }, { token = "state_text", dim = false, rules = [{ equals = "blocked", fg = "#f75464", bold = true }, { equals = "working", fg = "#cf8e6d" }, { equals = "done", fg = "#6aab73", bold = true }, { equals = "idle", fg = "#7a7e85" }, { equals = "unknown", fg = "#4b5059" }] }],
+  [{ token = "agent", fg = "#bcbec4", bold = true, dim = false }, { token = "state_text", dim = false, rules = [{ equals = "blocked", fg = "#f75464", bold = true }, { equals = "ЖДЁТ УКАЗАНИЙ", fg = "#f75464", bold = true }, { equals = "working", fg = "#cf8e6d" }, { equals = "РАБОТАЕТ", fg = "#cf8e6d" }, { equals = "done", fg = "#6aab73", bold = true }, { equals = "ВЫПОЛНЕНО", fg = "#6aab73", bold = true }, { equals = "idle", fg = "#7a7e85" }, { equals = "БЕЗ ДЕЛА", fg = "#7a7e85" }, { equals = "unknown", fg = "#4b5059" }, { equals = "НЕТ ДАННЫХ", fg = "#4b5059" }] }],
 ]
 
 [ui.sidebar.spaces]

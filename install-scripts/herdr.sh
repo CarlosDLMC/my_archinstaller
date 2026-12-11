@@ -19,6 +19,7 @@
 #   - config/herdr/agent-notify/        plugin: dunst notices for agents
 #   - config/herdr/agent-awake/         plugin: no idle while an agent works
 #   - config/herdr/agent-order/         plugin: Agents tab blocked, working, done, idle
+#   - config/herdr/agent-labels/        plugin: agent states in Russian in the sidebar
 #   - config/herdr/git-changes/         plugin: ALT+G PyCharm-style commit window
 #   - config/hypr/UserConfigs/UserKeybinds.lua  unbinds ALT+Tab so herdr gets it
 #
@@ -26,7 +27,8 @@
 #   1. the binary itself
 #   2. the systemd --user unit (it names an absolute ExecStart)
 #   3. rewriting __HOME__ in the copied config.toml
-#   4. registering the agent-notify, agent-awake, agent-order and git-changes plugins
+#   4. registering the agent-notify, agent-awake, agent-order, agent-labels and
+#      git-changes plugins
 #
 # On (3): herdr's [[keys.command]] entries take a command string, and a tracked
 # dotfile cannot contain this machine's $HOME. The dotfiles ship __HOME__ and
@@ -184,7 +186,7 @@ else
 fi
 
 # ------------------------------------------------------------ agent plugins
-# Four herdr plugins. Three are hooks herdr runs on every agent status change:
+# Five herdr plugins. Four are hooks herdr runs on every agent status change:
 #   agent-notify  a dunst notification when an agent finishes or is blocked
 #                 while the herdr window is not focused (see agent-notify.py
 #                 for why herdr's own popups cannot)
@@ -192,6 +194,8 @@ fi
 #                 screensaver waits, as for a video (see agent-awake.py)
 #   agent-order   sorts the Agents tab blocked, working, done, idle, which
 #                 neither of herdr's own orders does (see agent-order.py)
+#   agent-labels  the agents' states in Russian in the sidebar: РАБОТАЕТ,
+#                 ВЫПОЛНЕНО, БЕЗ ДЕЛА, ЖДЁТ УКАЗАНИЙ (see agent-labels.py)
 # and one is a window:
 #   git-changes   ALT+G opens a PyCharm-style Commit window (changed files,
 #                 side-by-side diff, commit, push) on the focused agent's
@@ -203,6 +207,7 @@ fi
 for _plugin in "agent-notify:notices for finished/blocked agents" \
                "agent-awake:no idle while an agent is working" \
                "agent-order:Agents tab blocked, working, done, idle" \
+               "agent-labels:agent states in Russian" \
                "git-changes:ALT+G commit window for the agent's worktree"; do
   _id=${_plugin%%:*}
   PLUGIN="$HOME/.config/herdr/$_id"

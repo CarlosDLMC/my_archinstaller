@@ -89,7 +89,7 @@ then continue with the [Installation Steps](#installation-steps) below.
 - **ly Display Manager** (lightweight TUI login screen with large font)
 - **Soviet TUI Lock Screen** matching ly, auto-sized to any display (720p → 4K)
 - **Offline Speech-to-Text** with Handy (toggle via SUPER + CTRL + F8)
-- **Herdr** terminal workspace manager for AI coding agents, with the sidebar, keybindings, theme and done/blocked sounds preconfigured, and a desktop notice when an agent finishes or is blocked while you are on another workspace
+- **Herdr** terminal workspace manager for AI coding agents, with the sidebar, keybindings, theme and done/blocked sounds preconfigured, the agents' states in Russian, and a desktop notice when an agent finishes or is blocked while you are on another workspace
 - **Dev layouts** (`hdl` / `hds` / `hdlm` / `hsl`) that build a whole editor + agent + terminal pane layout in one command
 - **Neovim with LazyVim**, which is where the file tree beside the agents comes from
 - **Hunk** review-first diff viewer, for reading what the agents actually wrote
@@ -1932,6 +1932,17 @@ past the end.
   share a tag and are told apart by herdr's attention score, because looking at a done
   agent turns it idle without any event. `agent_panel_sort = "priority"` stays as the
   fallback; turn the plugin off with `herdr plugin disable agent-order`.
+- **The agent-labels plugin** (`~/.config/herdr/agent-labels`). The sidebar gives
+  the agents' states in Russian: РАБОТАЕТ, ВЫПОЛНЕНО, БЕЗ ДЕЛА, ЖДЁТ УКАЗАНИЙ, and
+  НЕТ ДАННЫХ when herdr cannot tell. Herdr lets a pane carry its own label for each
+  state (`state_labels` in `pane.report_metadata`), but not across a server restart,
+  so the plugin labels every pane at server start, when a pane is created and on
+  each status change. A pane that is blocked or done is labelled at its next status
+  instead: new labels make herdr send the pane's status again, and agent-notify
+  would repeat a notice already seen. The `state_text` colour rules in `config.toml`
+  match the text shown, so each one is there twice, for the English state and for
+  its label. Turn it off with `herdr plugin disable agent-labels`; the English states
+  come back at the next server start.
 - **`herdr-workspace-numbers.service`.** Herdr has no built-in workspace-number
   token, so the sidebar reads a custom `$num` written into workspace metadata —
   and that metadata does not survive a server restart. This user unit runs

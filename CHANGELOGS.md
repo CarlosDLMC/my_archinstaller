@@ -1,5 +1,16 @@
 ## CHANGELOGS
 
+## December 2026
+
+Added (2026-12-11) - herdr's sidebar gives the agents' states in Russian:
+РАБОТАЕТ, ВЫПОЛНЕНО, БЕЗ ДЕЛА, ЖДЁТ УКАЗАНИЙ, and НЕТ ДАННЫХ when herdr cannot
+tell. A new plugin, `config/herdr/agent-labels`, sets each pane's own labels at
+server start, when the pane is created and on every status change, and leaves a
+blocked or done pane until its next status (new labels make herdr send the
+status again, which would repeat agent-notify's notice). The `state_text` colour
+rules in `config.toml` match the text shown, so each is there in English and in
+Russian. `herdr.sh` registers the plugin and `02-Final-Check.sh` checks it.
+
 ## November 2026
 
 Added (2026-11-22) - the bar's VPN card lists AmneziaWG and sing-box tunnels

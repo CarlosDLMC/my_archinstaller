@@ -977,8 +977,8 @@ DEFAULT_WALLPAPER="sovietpunk/sovietpunk_2k_2560x1440.png"
 # by restore_state, right after the loop above copied hypr/.
 
 # Deploy herdr's config, sounds and plugins (agent-notify, agent-awake,
-# agent-order, git-changes) INTO ~/.config/herdr, never replacing it. (install-scripts/herdr.sh registers
-# the plugins.)
+# agent-order, agent-labels, git-changes) INTO ~/.config/herdr, never replacing
+# it. (install-scripts/herdr.sh registers the plugins.)
 #
 # That directory is also where herdr keeps its runtime state (herdr.sock,
 # herdr-client.sock, session.json, logs), so the backup-and-replace loop above
