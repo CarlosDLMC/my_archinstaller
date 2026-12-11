@@ -19,12 +19,16 @@ sDIR="$HOME/.config/hypr/scripts"
 
 # The focused window's box without its border, as "x,y wxh" for grim -g; empty
 # when nothing has focus. mango's window geometry includes the border (border_px
-# in ~/.config/mango/settings.conf) - the capture is the window, as before.
+# in ~/.config/mango/settings.conf, or game mode's file while that is on - the
+# last one wins, as in mango; a fullscreen window has none) - the capture is
+# the window, as before.
 active_geometry() {
 	local bw
-	bw=$(sed -n 's/^border_px=//p' "$HOME/.config/mango/settings.conf" 2>/dev/null | tail -n 1)
+	bw=$(sed -n 's/^border_px=//p' "$HOME/.config/mango/settings.conf" \
+		"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/mango-gamemode.conf" 2>/dev/null | tail -n 1)
 	mmsg get focusing-client | jq -r --argjson bw "${bw:-1}" '
-		select(.id) | "\(.x + $bw),\(.y + $bw) \(.width - 2 * $bw)x\(.height - 2 * $bw)"'
+		select(.id) | (if .is_fullscreen then 0 else $bw end) as $bw |
+		"\(.x + $bw),\(.y + $bw) \(.width - 2 * $bw)x\(.height - 2 * $bw)"'
 }
 
 notify_cmd_base="notify-send -t 10000 -A action1=Открыть -A action2=Удалить -h string:x-canonical-private-synchronous:shot-notify"

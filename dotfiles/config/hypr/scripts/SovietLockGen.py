@@ -217,8 +217,8 @@ def font_size(w, h, rows):
 # renders the same rows unlit, so the measured shape holds for the whole lock.
 def panel_shape():
     """Actual panel geometry. The row count is not fixed: a machine with no
-    battery, no AC device or no weather cache renders fewer rows, and the
-    overlaid widgets must follow. So ask the panel itself."""
+    battery or no AC device renders fewer rows, and the overlaid widgets must
+    follow. So ask the panel itself."""
     # Timed out like every other subprocess in this file (sh() uses timeout=5).
     # This one is the heavy call - it shells out to SovietLock.py - and it sits
     # in the lock path: LockRun.sh runs this generator and only then starts

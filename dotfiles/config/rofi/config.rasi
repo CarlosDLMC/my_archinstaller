@@ -31,3 +31,15 @@ configuration {
     kb-mode-next:                "Tab,Shift+Right,Control+Tab";
     kb-mode-previous:            "ISO_Left_Tab,Shift+Tab,Shift+Left,Control+ISO_Left_Tab";
 }
+
+/* The mouse as in rofi 2.0. rofi 2.1 closes a menu on a left click outside
+   it (click-to-exit, which 2.1 made work on Wayland; the launcher's
+   on-demand patch turns it off there anyway) and on a right click on any
+   part of it that is not a row (MouseSecondary joined kb-cancel). The theme
+   selects a row with a right click (me-select-entry), so one landing just
+   off a row would close the menu. kb-cancel here is 2.0's default list.
+   Without these two lines rofi 2.1 does both. */
+configuration {
+    click-to-exit:               false;
+    kb-cancel:                   "Escape,Control+g,Control+bracketleft";
+}

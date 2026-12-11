@@ -458,6 +458,8 @@ first prompt.
   and an error that closes rofi instead of turning the menu into an error box that
   waits for a key (Enter on a typed `\` that matches no app). If the build fails,
   the repo's stock rofi stays and the menus still work, only without those extras.
+  `config.rasi` keeps the mouse as it was in rofi 2.0 (with either build): a click
+  outside a menu, or a right click on it but off its rows, does not close it.
   A stock rofi newer than the vendored one is kept too, and the final check reports
   it as `rofi-patched` until `pkgbuilds/rofi` is rebased onto it
 - «ПУСК · ПУЛЬТ» power menu (in the bar, CTRL + ALT + P, or CTRL + ALT +
@@ -1449,6 +1451,13 @@ the keyboard-layout popup, the polkit agent and the CRT power-off
 (`rust-bar crt`). The keybinds call it with `rust-bar msg <target>
 <function>`. See `rust-bar/README.md`.
 
+mango starts it through `~/.config/hypr/scripts/StartBar.sh`, which starts it
+again when it crashes - it is the polkit agent too, so a bar that died took
+every admin prompt with it. It leaves the bar down when it was stopped on
+purpose (SUPER+CTRL+B restarts it and SUPER+CTRL+ALT+B shows it again, both
+under `StartBar.sh`), once mango is gone, and after five crashes in a row that
+each came within a minute of its start.
+
 The installer's `bar` option (`install-scripts/rust-bar.sh`) builds it from
 the `rust-bar/` crate with `pkgbuilds/rust-bar` and installs the package;
 `makepkg -s` pulls in `clang` for the build (Rust itself comes with the
@@ -1869,8 +1878,9 @@ that key; see [Key Bindings](#key-bindings-some-important-ones).
 
 `CTRL + ALT + 1…9` are not a Herdr feature — Herdr's own `switch_tab` cannot
 create a tab that is not there. They are `[[keys.command]]` entries calling
-`~/.local/bin/herdr-goto-tab`, which focuses tab N or creates it when N is one
-past the end.
+`~/.local/bin/herdr-goto-tab`, which focuses the Nth tab of the tab bar or
+creates one when N is one past the end. It goes by position, not by Herdr's own
+tab number, which keeps counting after the tabs before it close.
 
 #### What the config changes
 
@@ -2006,7 +2016,9 @@ exits, the emptied workspaces auto-close, and the shutdown save removes the
 snapshot instead of writing one. Upstream's fix for that race only covers panes
 killed by a signal, and these exit with a status instead. **Run it from a plain
 terminal, not from inside a pane** - anything after the stop runs in a shell
-Herdr would have killed.
+Herdr would have killed. Power-off and reboot from the bar's power menu, and
+`F1` twice on the lock screen, stop the server first too, without `herdr-off`'s
+checks; logging out leaves Herdr running.
 
 The agent defaults to `claude`; `hdl codex` or `hdl claude codex` works too. Run
 one from the pane you want to become the layout - `hds` splits the pane it is
@@ -2145,7 +2157,10 @@ and the bar always show the same reading. If that file is missing (a machine wit
 the bar) it falls back to the legacy `~/.cache/.weather_cache`. Either way, a reading
 older than two hours is labelled with its age in the section header
 (`╠═ ПОГОДА · 3 Ч НАЗАД ═╣`) rather than shown as if it were current — weather fetchers
-here have broken silently before.
+here have broken silently before. The section always has the same seven rows, for the
+same reason as the unlit ones above (the bar rewrites `weather.json` while the screen is
+locked): a reading without visibility or AQI shows `—` there, and with no reading at
+all every row does and `СОСТОЯНИЕ` reads `НЕТ ДАННЫХ`.
 
 **Keys and mouse:**
 - `ENTER` submit · `ESC` or `CTRL + U` clear the password

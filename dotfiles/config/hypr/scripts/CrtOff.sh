@@ -30,6 +30,17 @@ for _ in $(seq 1 30); do
     sleep 0.1
 done
 
+# A power-off or a reboot stops herdr first so it saves session.json: if the
+# shutdown kills the panes instead, herdr sees its last pane die and deletes
+# the session. A log out leaves herdr running. If the command fails, herdr
+# stays stopped (`herdr` restores the session). Full path: ~/.local/bin is not
+# on mango's PATH.
+case "$1 $2" in
+    "systemctl poweroff"|"systemctl reboot")
+        timeout 5 "$HOME/.local/bin/herdr" server stop >/dev/null 2>&1 || true
+        ;;
+esac
+
 "$@"
 rc=$?
 if [ "$rc" -ne 0 ]; then

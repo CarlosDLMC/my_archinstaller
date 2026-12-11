@@ -613,8 +613,13 @@ def get_precipitation_probabilities(forecast: JSONDict) -> List[Optional[float]]
 
 
 def find_current_index(times: List[str], cur_time: Optional[str]) -> int:
-    if cur_time is not None and cur_time in times:
-        return times.index(cur_time)
+    # current.time is on a 15-minute grid ("...T19:15") but the hourly times
+    # are on the hour, so look up the hour it falls in: as it came, it only
+    # matched at :00, and the rest of the time "(next 6h)" began at midnight.
+    if cur_time is not None:
+        cur_hour = cur_time[:13] + ":00"
+        if cur_hour in times:
+            return times.index(cur_hour)
     return 0
 
 

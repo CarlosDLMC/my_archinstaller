@@ -123,9 +123,11 @@ list_tree() {
     fi
 }
 
-# rofi is the patched build (pkgbuilds/rofi), which knows keep-list.
+# rofi is the patched build (pkgbuilds/rofi), which knows keep-list. COLUMNS=:
+# with COLUMNS in the environment pacman wraps the Description even into a
+# pipe, and the marker can land on the next line.
 rofi_keeps_lists() {
-    LC_ALL=C pacman -Qi rofi 2>/dev/null | grep -q '^Description .*keep-list'
+    COLUMNS= LC_ALL=C pacman -Qi rofi 2>/dev/null | grep -q '^Description .*keep-list'
 }
 
 # keep_tree ROW: the file list stays as it is - same rows, filter and cursor -

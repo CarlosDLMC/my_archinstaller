@@ -475,18 +475,24 @@ def mode_panel():
     # Say how old the reading is rather than imply it is current.
     stale = wx and wx.get("age") and wx["age"] > WEATHER_STALE_AFTER
     out.append(section(f"ПОГОДА · {ago_ru(wx['age'])} НАЗАД" if stale else "ПОГОДА"))
+    # The same seven rows whatever the reading holds ("—" for a missing
+    # visibility or AQI, and in every row with no reading at all), for the
+    # reason the attempts and ДОНЕСЕНИЯ rows are always there:
+    # the bar rewrites weather.json mid-lock, and a reading without visibility
+    # or AQI, or no reading at all, used to drop rows and slide the panel.
     if wx:
         out.append(kv("ПУНКТ", wx["loc"].upper()))
         out.append(kv("СОСТОЯНИЕ", wx["cond"]))
         out.append(kv("ТЕМПЕРАТУРА", wx["temp"]))
         out.append(kv("ВЕТЕР", wx["wind"]))
         out.append(kv("ВЛАЖНОСТЬ", wx["hum"]))
-        if wx["vis"]:
-            out.append(kv("ВИДИМОСТЬ", wx["vis"]))
-        if wx["aqi"]:
-            out.append(kv("ВОЗДУХ", f"ИНДЕКС {wx['aqi']}"))
+        out.append(kv("ВИДИМОСТЬ", wx["vis"] or "—"))
+        out.append(kv("ВОЗДУХ", f"ИНДЕКС {wx['aqi']}" if wx["aqi"] else "—"))
     else:
+        out.append(kv("ПУНКТ", "—"))
         out.append(kv("СОСТОЯНИЕ", "НЕТ ДАННЫХ"))
+        for label in ("ТЕМПЕРАТУРА", "ВЕТЕР", "ВЛАЖНОСТЬ", "ВИДИМОСТЬ", "ВОЗДУХ"):
+            out.append(kv(label, "—"))
 
     out.append(bottom())
     print("\n".join(out))

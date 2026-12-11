@@ -54,7 +54,10 @@ fi
 
 if [[ -d /sys/class/net/$iface/wireless ]]; then
   printf 'type\twifi\n'
-elif [[ -d /sys/class/net/$iface/tun_flags || $iface == wg* || -n $(ip -d link show "$iface" 2>/dev/null | grep -o 'wireguard') ]]; then
+elif [[ -f /sys/class/net/$iface/tun_flags || $iface == wg* || -n $(ip -d link show "$iface" 2>/dev/null | grep -o 'wireguard') ]]; then
+  # tun_flags is a file the tun driver gives every TUN/TAP device, and an
+  # AmneziaWG or sing-box tunnel is one. Tested with -d it never matched, so
+  # those tunnels showed as ethernet, with the TUN's made-up 10000 Mb/s.
   printf 'type\tvpn\n'
 else
   printf 'type\tethernet\n'
@@ -119,7 +122,10 @@ ping_sample() {
   local rtt loss
   rtt=$(awk -F'time[=<]' '/time[=<]/ { split($2, p, " "); print p[1]; exit }' <<<"$out")
   loss=$(sed -n 's/.*, \([0-9.]*\)% packet loss.*/\1/p' <<<"$out" | head -n 1)
-  printf '%s\t%s' "${rtt:-}" "${loss:-}"
+  # A comma between the two, not a tab: read takes a tab for whitespace and
+  # drops an empty first field, so with no reply the 100% loss was read as the
+  # ping time.
+  printf '%s,%s' "${rtt:-}" "${loss:-}"
 }
 
 if command -v ping >/dev/null 2>&1; then
@@ -129,11 +135,11 @@ if command -v ping >/dev/null 2>&1; then
 
   if [[ -n ${router_pid:-} ]]; then
     wait "$router_pid"
-    IFS=$'\t' read -r rtt loss <"$tmp/router"
+    IFS=, read -r rtt loss <"$tmp/router"
     [[ -n $rtt ]] && printf 'router_ping_ms\t%s\n' "$rtt"
   fi
   wait "$inet_pid"
-  IFS=$'\t' read -r rtt loss <"$tmp/inet"
+  IFS=, read -r rtt loss <"$tmp/inet"
   [[ -n $rtt ]] && printf 'internet_ping_ms\t%s\n' "$rtt"
   [[ -n $loss ]] && printf 'loss_pct\t%s\n' "$loss"
   rm -rf "$tmp"

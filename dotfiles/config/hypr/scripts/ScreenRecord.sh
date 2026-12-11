@@ -250,13 +250,17 @@ record_active() {
 
     # The focused window: its app id, the monitor it is on (wf-recorder
     # targets that output), and its box without the border - mango's window
-    # geometry includes the border (border_px in ~/.config/mango/settings.conf).
+    # geometry includes the border (border_px in ~/.config/mango/settings.conf,
+    # or game mode's file while that is on - the last one wins, as in mango;
+    # a fullscreen window has none).
     local client bw
     client=$(mmsg get focusing-client)
-    bw=$(sed -n 's/^border_px=//p' "$HOME/.config/mango/settings.conf" 2>/dev/null | tail -n 1)
+    bw=$(sed -n 's/^border_px=//p' "$HOME/.config/mango/settings.conf" \
+        "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/mango-gamemode.conf" 2>/dev/null | tail -n 1)
     active_window_class=$(jq -r '.appid // empty' <<<"$client")
     geometry=$(jq -r --argjson bw "${bw:-1}" '
-        select(.id) | "\(.x + $bw),\(.y + $bw) \(.width - 2 * $bw)x\(.height - 2 * $bw)"' <<<"$client")
+        select(.id) | (if .is_fullscreen then 0 else $bw end) as $bw |
+        "\(.x + $bw),\(.y + $bw) \(.width - 2 * $bw)x\(.height - 2 * $bw)"' <<<"$client")
     output=$(jq -r '.monitor // empty' <<<"$client")
 
     if [[ -n "$output" ]]; then

@@ -28,14 +28,31 @@ while true; do
 	# Image files only, as WallpaperRandom.sh lists them: a bare `find` also gave
 	# the directory itself, its subfolders and any other file, `awww img` failed
 	# on those, and the same wallpaper stayed for another half hour.
-	find -L "$1" -type f \( -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" -o \
+	mapfile -t PICS < <(find -L "$1" -type f \( -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" -o \
 		-iname "*.pnm" -o -iname "*.tga" -o -iname "*.tiff" -o -iname "*.webp" -o \
-		-iname "*.bmp" -o -iname "*.farbfeld" -o -iname "*.gif" \) \
+		-iname "*.bmp" -o -iname "*.farbfeld" -o -iname "*.gif" \))
+	# Listed first, as WallpaperRandom.sh does: with no image the loop below
+	# never reached its sleep, and this one listed the folder again and again
+	# at 100% CPU.
+	if (( ${#PICS[@]} == 0 )); then
+		echo "No images in $1" >&2
+		exit 1
+	fi
+	printf '%s\n' "${PICS[@]}" \
 		| while read -r img; do
 			echo "$((RANDOM % 1000)):$img"
 		done \
 		| sort -n | cut -d':' -f2- \
 		| while read -r img; do
+			# What WallpaperSelect.sh does for an image: stop mpvpaper, which kept
+			# decoding a video wallpaper under the image; empty .wallpaper_video,
+			# from which the next login brought the video back; and start
+			# awww-daemon, which picking the video had stopped, so awww img failed.
+			# setsid: this script is run from a terminal, where Ctrl+C also stopped
+			# a daemon started in its process group and left no wallpaper at all.
+			pkill mpvpaper 2>/dev/null
+			: > "$HOME/.config/hypr/wallpaper_effects/.wallpaper_video"
+			awww query >/dev/null 2>&1 || { setsid -f awww-daemon --format argb >/dev/null 2>&1; sleep 0.5; }
 			awww img "$img"
 			# Regenerate colors from the exact image path to avoid cache races
 			$HOME/.config/hypr/scripts/WallustSwww.sh "$img"

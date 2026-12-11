@@ -32,6 +32,12 @@ BEZIER=".43,1.19,1,.4"
 SWWW_PARAMS="--transition-fps $FPS --transition-type $TYPE --transition-duration $DURATION --transition-bezier $BEZIER"
 
 
+# What WallpaperSelect.sh does for an image: stop mpvpaper, which otherwise
+# kept decoding a video wallpaper under the new image, and empty
+# .wallpaper_video, or the next login (WallpaperStart.sh) brought the video back.
+pkill mpvpaper 2>/dev/null
+: > "$HOME/.config/hypr/wallpaper_effects/.wallpaper_video"
+
 # No -o here on purpose: `awww img` without --outputs sets the image on
 # every output, which is what changing "the wallpaper" should mean. It used
 # to pass -o "$focused_monitor", so on a multi-monitor setup only the screen

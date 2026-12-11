@@ -15,12 +15,13 @@ print(f[0]["workspace_id"] if f else "")
 ') || exit 0
 [ -n "$ws" ] || exit 0
 
+# By position: tab list comes in tab-bar order, while a tab's "number" is the
+# sequence part of its id (w1:t4 stays 4 after the tabs before it close).
 target=$("$HERDR" tab list --workspace "$ws" 2>/dev/null | N="$n" python3 -c '
 import json,os,sys
 n=int(os.environ["N"])
 tabs=json.load(sys.stdin)["result"]["tabs"]
-hit=[t for t in tabs if t.get("number")==n]
-if hit:            print("focus", hit[0]["tab_id"])
+if 1<=n<=len(tabs):  print("focus", tabs[n-1]["tab_id"])
 elif n==len(tabs)+1: print("create")
 ') || exit 0
 

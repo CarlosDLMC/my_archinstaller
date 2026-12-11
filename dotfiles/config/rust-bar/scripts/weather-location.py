@@ -39,6 +39,7 @@ import re
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 
 CACHE_PATH = os.path.expanduser("~/.cache/rust-bar/weather.json")
 
@@ -390,7 +391,10 @@ def reading_from_open_meteo(lat, lon):
             "hourly": "precipitation_probability,visibility",
             "daily": "temperature_2m_max,temperature_2m_min",
             "timezone": "auto",
-            "forecast_days": 1,
+            # Two days, so late in the evening the next five hours run on into
+            # tomorrow's instead of stopping at midnight - the same reason the
+            # wttr.in reading below reaches into tomorrow's rows.
+            "forecast_days": 2,
         },
     )
     cur = data["current"]
@@ -403,11 +407,14 @@ def reading_from_open_meteo(lat, lon):
     except (KeyError, IndexError, TypeError):
         temp_max = temp_min = temp
 
-    # Align the hourly arrays to the current hour.
+    # Align the hourly arrays to the current hour. current.time is on a
+    # 15-minute grid ("...T19:15") but the hourly times are on the hour, so it
+    # is cut to its hour first: looked up as it came, it only matched at :00,
+    # and the rest of the time the rows started at local midnight.
     hourly = data.get("hourly", {})
     times = hourly.get("time", [])
-    cur_time = cur.get("time")
-    start = times.index(cur_time) if cur_time in times else 0
+    cur_hour = (cur.get("time") or "")[:13] + ":00"
+    start = times.index(cur_hour) if cur_hour in times else 0
 
     precip = hourly.get("precipitation_probability", [])
     rain = [int(round(p)) for p in precip[start:start + 5] if p is not None]
@@ -433,6 +440,33 @@ def reading_from_open_meteo(lat, lon):
     }
 
 
+def wttr_local_time(lat, lon):
+    """The date and the hour of day at the location, as wttr.in tells them.
+
+    Not the system clock's: the weather can follow a tunnel while the clock
+    stays home, and the clock can follow it while the weather stays home (the
+    two halves of vpn-sync.sh), so the machine's hour may belong to another
+    timezone. The j1 reading carries no local time - its observation_time is
+    UTC - but format=%T answers with the clock at those coordinates
+    ("15:24:30+0100"). That clock has no date, so its UTC offset is applied to
+    the machine's UTC time instead: date and hour then come from one moment and
+    cannot fall on either side of midnight. The system's own date and hour are
+    only the fallback, for when that one small request fails.
+    """
+    try:
+        r = requests.get(f"https://wttr.in/{lat},{lon}", params={"format": "%T"}, timeout=8)
+        m = re.match(r"\s*\d{1,2}:\d{2}(?::\d{2})?\s*([+-])(\d{2}):?(\d{2})", r.text) if r.status_code < 400 else None
+        if m:
+            offset = timedelta(hours=int(m.group(2)), minutes=int(m.group(3)))
+            there = datetime.now(timezone(-offset if m.group(1) == "-" else offset))
+            return there.date(), there.hour
+        log(f"wttr.in local time: unexpected answer {r.text.strip()[:60]!r}")
+    except Exception as e:
+        log(f"wttr.in local time: {e}")
+    here = datetime.now()
+    return here.date(), here.hour
+
+
 def reading_from_wttr(lat, lon):
     """Normalised reading from wttr.in, the second opinion.
 
@@ -443,7 +477,13 @@ def reading_from_wttr(lat, lon):
     data = get_json(f"https://wttr.in/{lat},{lon}", params={"format": "j1"}, timeout=12)
 
     cur = data["current_condition"][0]
-    day = (data.get("weather") or [{}])[0]
+    # Today is the day whose date is the location's: for a while after
+    # midnight there, wttr's first day is still yesterday. The first day, as
+    # before, when no date matches.
+    days = data.get("weather") or [{}]
+    today, hour = wttr_local_time(lat, lon)
+    n = next((i for i, d in enumerate(days) if d.get("date") == today.isoformat()), 0)
+    day = days[n]
 
     icon_url = ""
     try:
@@ -459,15 +499,16 @@ def reading_from_wttr(lat, lon):
         temp_max = temp_min = temp
 
     # wttr's hourly rows are three-hourly and start at midnight local time, so
-    # the row covering now is hour // 3. Five rows is the same count the
-    # tooltip shows from Open-Meteo, just reaching further ahead.
+    # the row covering now is hour // 3 - the hour at the location, not on the
+    # system clock. Five rows is the same count the tooltip shows from
+    # Open-Meteo, just reaching further ahead.
     hours = day.get("hourly") or []
-    start = min(len(hours) - 1, max(0, time.localtime().tm_hour // 3)) if hours else 0
+    start = min(len(hours) - 1, max(0, hour // 3)) if hours else 0
     # Late in the day there are not five rows left, so it runs on into
     # tomorrow's - the tooltip asks for "the next five", not "the rest of
     # today", and a row count that shrank towards midnight looked like data
     # going missing.
-    upcoming = hours[start:] + ((data.get("weather") or [{}, {}])[1:2] or [{}])[0].get("hourly", [])
+    upcoming = hours[start:] + (days[n + 1:n + 2] or [{}])[0].get("hourly", [])
     rain = []
     for h in upcoming[:5]:
         try:

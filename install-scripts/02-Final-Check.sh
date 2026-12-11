@@ -205,6 +205,15 @@ if pacman -Qi systemd-resolvconf &>/dev/null; then
     check_outcome "systemd-resolvconf is installed but systemd-resolved is not enabled - the VPN tunnels' DNS= will fail (install-scripts/services.sh)" \
         systemctl is-enabled systemd-resolved.service
 fi
+# wifi_wired_toggle.sh runs on every install. Its hook is compared with the one
+# that script writes, not only looked for: an older hook still turns the Wi-Fi
+# off for a cable, and its faults show only later - Wi-Fi left off after a boot
+# without the cable, or after a USB adapter or dock is pulled. NetworkManager
+# runs only an executable hook.
+check_outcome "the Wi-Fi/cable hook /etc/NetworkManager/dispatcher.d/70-wifi-wired-toggle is missing or out of date - Wi-Fi may stay on next to a cable, or stay off once it is pulled (install-scripts/wifi_wired_toggle.sh)" \
+    bash -c 'test -x "$1" && cmp -s "$1" <(sed -e "1,/<<.HOOK_EOF.\$/d" -e "/^HOOK_EOF\$/,\$d" install-scripts/wifi_wired_toggle.sh)' _ /etc/NetworkManager/dispatcher.d/70-wifi-wired-toggle
+check_outcome "wifi-wired-toggle.service is not enabled - after a shutdown with the cable in, a boot without it leaves Wi-Fi off (install-scripts/wifi_wired_toggle.sh)" \
+    systemctl is-enabled wifi-wired-toggle.service
 
 # A failed initramfs rebuild boots the previous image: no NVIDIA modules, no
 # nouveau blacklist, no new plymouth theme. Nothing else here can see that.

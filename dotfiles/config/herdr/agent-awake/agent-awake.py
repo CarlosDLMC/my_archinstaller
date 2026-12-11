@@ -15,9 +15,11 @@ inhibitor. It ends itself, so it cannot be left holding the screen awake.
 Only "working" counts: an agent that is blocked (waiting on you) or done lets
 the screen go idle as usual.
 
-One watcher at a time: it holds an exclusive lock on watch.lock for as long as
-it runs; the hook does not start another while it is held, and a watcher that
-cannot take it exits at once. `systemd-inhibit --list` shows it as
+One watcher at a time: it holds an exclusive lock on watch.lock while it
+watches; the hook does not start another while it is held, and a watcher that
+cannot take it exits at once. Before it exits, a watcher lets go of the lock
+and checks once more, so an agent that started just as it decided to stop is
+not left without one. `systemd-inhibit --list` shows it as
 "herdr ... An agent is working".
 """
 import fcntl
@@ -82,9 +84,23 @@ def watch():
         return  # another watcher already holds the screen awake
     n = working()
     log("holding idle off: %s agent(s) working" % n)
-    while n:
-        time.sleep(WATCH)
+    while True:
+        while n:
+            time.sleep(WATCH)
+            n = working()
+        if n is None:
+            break
+        # An agent that started after that check found the lock still held,
+        # so its hook started no watcher: let go of the lock (a hook from now
+        # on starts its own), then check once more before leaving.
+        fcntl.flock(f, fcntl.LOCK_UN)
         n = working()
+        if not n:
+            break
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return  # a new watcher holds the screen awake now
     log("released: %s" % ("no agent working" if n == 0 else "herdr unreachable"))
 
 

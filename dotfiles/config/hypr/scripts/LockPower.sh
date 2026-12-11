@@ -28,7 +28,8 @@ case "${1:-}" in
             rm -f "$STATE"
             # Stop herdr first so it saves session.json. If logind kills the
             # panes instead, herdr sees its last pane die and deletes the session.
-            timeout 5 herdr server stop >/dev/null 2>&1 || true
+            # Full path: ~/.local/bin is not on mango's PATH.
+            timeout 5 "$HOME/.local/bin/herdr" server stop >/dev/null 2>&1 || true
             systemctl poweroff
         else
             touch "$STATE"
