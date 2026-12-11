@@ -91,6 +91,18 @@ keep_line() { # backup-file new-file ERE
     return 1
 }
 
+# The size in a qt5ct/qt6ct font line - general="Fira Code Medium,14,-1,..." -
+# from the backup, in place of the fresh copy's own; the font itself stays the
+# fresh copy's. Fails when there is nothing to change.
+keep_font_size() { # backup-file new-file key
+    local _s
+    [ -f "$1" ] && [ -f "$2" ] || return 1
+    _s=$(sed -n -E "s/^$3=\"[^,]*,([0-9]+),.*/\1/p" "$1" | head -n 1)
+    [ -n "$_s" ] && grep -qE "^$3=\"[^,]*,[0-9]+," "$2" || return 1
+    grep -qE "^$3=\"[^,]*,$_s," "$2" && return 1
+    sed -i -E "s/^($3=\"[^,]*,)[0-9]+,/\1$_s,/" "$2"
+}
+
 # Every path below is a `target` in config/wallust/wallust.toml - the palette,
 # regenerated in full on every wallpaper change, so runtime state and
 # gitignored. Defined up here because restore_state (in the config loop) and
@@ -178,7 +190,8 @@ restore_mango_state() { # backup
 
 # Settings changed from the desktop that live INSIDE files the repo also ships,
 # so a fresh copy resets them: the rofi theme picked in SUPER+SHIFT+E and the
-# stations added in RofiBeats, the sidebar bookmarks added with Ctrl+D.
+# stations added in RofiBeats, the sidebar bookmarks added with Ctrl+D, the Qt
+# font sizes DisplayDensity.sh sets for the screen.
 # Applied from <from> onto <to> - by restore_state, from a backup onto the
 # fresh copy, and before the comparison in the loop below, from the live
 # directory onto the repo copy, so that a directory differing from the repo
@@ -216,6 +229,16 @@ apply_user_state() { # dir from to [quiet]
         # Sidebar bookmarks added in Thunar or a file chooser (Ctrl+D).
         _s=$(keep_added_lines "$_from/bookmarks" "$_to/bookmarks" uri expand-home)
         [ -z "$_quiet" ] && [ "$_s" -gt 0 ] && echo "  ${OK} Kept the $_s sidebar bookmark(s) you added"
+        ;;
+    qt5ct|qt6ct)
+        # The font sizes DisplayDensity.sh writes at every login, smaller when
+        # the main screen has big pixels. Only the size: the font itself is
+        # the repo's, so a font changed there still lands.
+        _s=""
+        for _t in general fixed; do
+            keep_font_size "$_from/$_dir.conf" "$_to/$_dir.conf" "$_t" && _s=kept
+        done
+        [ -z "$_quiet" ] && [ -n "$_s" ] && echo "  ${OK} Kept your Qt font sizes ($_dir.conf)"
         ;;
     esac
     return 0
@@ -497,7 +520,26 @@ dropin_dirs=(
 # just displaced - see the comment there.
 declare -A BACKUP_OF
 
-# A directory is "half-replaced" from the moment it is moved aside until its copy
+# Set ~/.config/<dir> aside as <backup>: moved there - all but rust-bar/, which
+# is copied there and then emptied in place by the loop. The bar watches
+# ~/.config/rust-bar itself (inotify) for the palette wallust writes into it,
+# and a watch stays on the directory it was put on: moved aside, the bar went on
+# watching the backup and kept the old colours until it restarted.
+back_up_dir() { # dir backup
+    if [ "$1" != rust-bar ]; then
+        # -T: treat the target as a name, never as a directory to move into,
+        # so a lost race fails loudly instead of silently nesting.
+        mv -T "$HOME/.config/$1" "$2"
+        return
+    fi
+    # mkdir fails on a taken name, as mv -T does. A partial copy is no backup.
+    mkdir "$2" || return 1
+    cp -a "$HOME/.config/$1/." "$2/" && return 0
+    rm -rf "$2"
+    return 1
+}
+
+# A directory is "half-replaced" from the moment it is set aside until its copy
 # and state restore are done. If the run is stopped in that window (Ctrl-C, the
 # terminal closed, a kill), put the original back instead of leaving a partial
 # copy with the real one stranded in a backup.
@@ -505,8 +547,13 @@ _replacing=""
 rollback_replace() {
     [ -n "$_replacing" ] || return 0
     local _d="${_replacing%%|*}" _b="${_replacing#*|}"
-    rm -rf "$HOME/.config/$_d" && mv -T "$_b" "$HOME/.config/$_d" \
-        && echo "  ${WARN} Put your original $_d back (from $(basename "$_b"))"
+    # rust-bar/ goes back in place, the way it was set aside (back_up_dir).
+    if [ "$_d" = rust-bar ]; then
+        find "$HOME/.config/$_d" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + \
+            && cp -a "$_b/." "$HOME/.config/$_d/" && rm -rf "$_b"
+    else
+        rm -rf "$HOME/.config/$_d" && mv -T "$_b" "$HOME/.config/$_d"
+    fi && echo "  ${WARN} Put your original $_d back (from $(basename "$_b"))"
     unset "BACKUP_OF[$_d]"
     _replacing=""
 }
@@ -628,6 +675,12 @@ for dir in "${config_dirs[@]}"; do
             wallust)    _cmp_x=(output) ;;
             rofi)       _cmp_x=(wallust .current_wallpaper) ;;
             cava)       _cmp_x=(config) ;;
+            # DisplayDensity.sh's drop-in for the notifications,
+            # dunstrc.d/90-display-density.conf: written at login when the main
+            # screen has big pixels, removed again for a normal one, which
+            # leaves the folder empty. The repo ships no dunstrc.d, so the
+            # identical branch leaves the folder as it is.
+            dunst)      _cmp_x=(dunstrc.d) ;;
             # The wallust outputs in them (wallust_targets, seeded further
             # down) - wallust's, not the repo's, so counted they backed these
             # three up on every re-run with nothing edited.
@@ -661,14 +714,19 @@ for dir in "${config_dirs[@]}"; do
                 backup="$HOME/.config/$dir.backup-$BACKUP_STAMP-$_n"
                 _n=$((_n + 1))
             done
-            # -T: treat the target as a name, never as a directory to move into,
-            # so a lost race fails loudly instead of silently nesting.
-            if mv -T "$HOME/.config/$dir" "$backup"; then
+            if back_up_dir "$dir" "$backup"; then
                 printf "  ${NOTE} Backed up existing $dir to $(basename "$backup")\n"
                 BACKUP_OF["$dir"]="$backup"
                 _replacing="$dir|$backup"
+                # rust-bar/ was copied (back_up_dir): emptied now that a
+                # rollback can put it back - all but its palette, which stays
+                # where the bar reads it.
+                if [ "$dir" = rust-bar ]; then
+                    find "$HOME/.config/$dir" -mindepth 1 -maxdepth 1 ! -name wallust-colors.json -exec rm -rf -- {} +
+                fi
             else
                 echo "  ${ERROR} Could not back up existing $dir - skipping it rather than merging over it"
+                copy_failed+=("$dir")
                 # The comparison copy (a full hypr tree, ~9 MB) was left in
                 # $TMPDIR on this path before.
                 if [ -n "$_cmp_tmp" ]; then
@@ -805,7 +863,8 @@ fi
 # reverted to the snapshot. This needs saying because it is not obvious: every
 # one of these files sits inside a directory the loop above backs up and
 # replaces wholesale, so by the time we get here the live copy has already been
-# moved aside. Without the recovery step a re-install would silently reset the
+# moved aside (all but rust-bar's, which stays in place - see back_up_dir).
+# Without the recovery step a re-install would silently reset the
 # desktop to the snapshot palette - and it would STAY there, because
 # initial-boot.sh is guarded by ~/.config/hypr/.initial_startup_done and does
 # not run a second time. Nothing would repaint until the next wallpaper change.

@@ -60,11 +60,22 @@ pin_ignorepkg() {
   fi
 }
 
+# The patched build is told apart by its Description, where pkgdesc says
+# "(patched to match a Hyprland setup)" - not by its version alone, which a
+# stock mangowm can share: a rebase onto a new release starts again at
+# pkgrel=1, the stock package's own version, and CachyOS's Mango edition comes
+# with that stock build installed. LC_ALL=C: pacman translates the field names.
+# COLUMNS empty: with COLUMNS in the environment pacman wraps the Description
+# even into a pipe, and the marker no longer sits on the line grep reads.
+is_patched() {
+  COLUMNS= LC_ALL=C pacman -Qi "$PKG" 2>/dev/null | grep -q '^Description .*(patched to match a Hyprland setup)'
+}
+
 # The version the vendored PKGBUILD builds, read in a subshell so its variables
 # and functions stay out of this script.
 WANT=$( set +e; source "$SRC/PKGBUILD" >/dev/null 2>&1; echo "${pkgver}-${pkgrel}" )
 HAVE=$(pacman -Q "$PKG" 2>/dev/null | awk '{print $2}')
-if [ "$HAVE" = "$WANT" ]; then
+if [ "$HAVE" = "$WANT" ] && is_patched; then
   echo "${INFO} The patched ${MAGENTA}mango${RESET} $HAVE is already installed. Skipping..." | tee -a "$LOG"
   pin_ignorepkg
   clear_package_failure "mangowm-patched"
@@ -109,7 +120,7 @@ fi
 mv "$TMPD"/*.log "$PARENT_DIR/Install-Logs/" 2>/dev/null || true
 rm -rf "$TMPD"
 
-if [ "$(pacman -Q "$PKG" 2>/dev/null | awk '{print $2}')" = "$WANT" ]; then
+if [ "$(pacman -Q "$PKG" 2>/dev/null | awk '{print $2}')" = "$WANT" ] && is_patched; then
   echo "${OK} The patched ${YELLOW}mango${RESET} $WANT is installed." | tee -a "$LOG"
   pin_ignorepkg
   clear_package_failure "mangowm-patched"

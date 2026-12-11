@@ -29,8 +29,14 @@ LOG="Install-Logs/install-$(date +%Y%m%d-%H%M%S)_mango.log"
 # settings package, which 01-desktop-pkgs.sh removes: without this, the next
 # orphan clean-up (pacman -Qtdq) would take the compositor with it before
 # mango-patched.sh replaces it.
+#
+# `|| true`: this runs under Global_functions.sh's set -e, and a failed -D (the
+# pacman database locked, or `-Qq` finding only a package that provides
+# mangowm, such as mangowm-git) would end the script right here - Hyprland
+# left in, hypridle and hyprlock never installed. mango-patched.sh marks its
+# own build explicit anyway.
 if pacman -Qq mangowm >/dev/null 2>&1; then
-  sudo pacman -D --asexplicit mangowm >>"$LOG" 2>&1
+  sudo pacman -D --asexplicit mangowm >>"$LOG" 2>&1 || true
 fi
 
 # Hyprland, on a machine that had it before mango: removed, with its own

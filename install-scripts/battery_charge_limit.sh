@@ -54,13 +54,26 @@ printf "\n${NOTE} Setting up the ${SKY_BLUE}battery charge limit${RESET}...\n" |
 # ---------------------------------------------------------------------------
 # Does this machine have thresholds at all?
 # ---------------------------------------------------------------------------
+# The machine's own packs: every power_supply of type Battery, not only the
+# ones named BAT* - some laptops name theirs differently (LG gram: CMB0) - and
+# of scope System, because a Bluetooth mouse is type Battery too. The helper
+# below picks its packs the same way, and so does the bar's battery card.
+system_batteries() {
+  local bat
+  for bat in /sys/class/power_supply/*; do
+    [ "$(cat "$bat/type" 2>/dev/null)" = "Battery" ] || continue
+    [ "$(cat "$bat/scope" 2>/dev/null || echo System)" = "System" ] || continue
+    echo "$bat"
+  done
+}
+
 has_threshold=false
-for bat in /sys/class/power_supply/BAT*; do
+for bat in $(system_batteries); do
   [ -e "$bat/charge_control_end_threshold" ] && has_threshold=true && break
 done
 
 if [ "$has_threshold" != "true" ]; then
-  if ls -d /sys/class/power_supply/BAT* >/dev/null 2>&1; then
+  if [ -n "$(system_batteries)" ]; then
     printf "${NOTE} This machine has a battery but no charge_control_end_threshold.\n" | tee -a "$LOG"
     printf "${NOTE} The vendor did not expose one - the bar will hide the limit control.\n" | tee -a "$LOG"
   else
@@ -95,8 +108,11 @@ set -u
 CONF="/etc/battery-charge-limit.conf"
 
 batteries() {
-  for bat in /sys/class/power_supply/BAT*; do
+  for bat in /sys/class/power_supply/*; do
     [ -e "$bat/charge_control_end_threshold" ] || continue
+    # Any pack of type Battery, not only the ones named BAT*: some laptops
+    # name theirs differently (LG gram: CMB0).
+    [ "$(cat "$bat/type" 2>/dev/null)" = "Battery" ] || continue
     # A Bluetooth mouse is also type=Battery under power_supply; scope tells
     # the machine's own packs from a peripheral's.
     [ "$(cat "$bat/scope" 2>/dev/null || echo System)" = "System" ] || continue
@@ -313,7 +329,7 @@ fi
 # the hardware is already doing, so the unit is a no-op until you pick
 # something in the bar's battery card.
 if [ ! -f "$CONF" ]; then
-  current=$(cat /sys/class/power_supply/BAT*/charge_control_end_threshold 2>/dev/null | head -1)
+  current=$(for bat in $(system_batteries); do cat "$bat/charge_control_end_threshold" 2>/dev/null; done | head -1)
   [ -n "$current" ] || current=100
   printf '# Written by battery-charge-limit. The bar edits this.\nLIMIT=%s\n' \
     "$current" | sudo tee "$CONF" >/dev/null

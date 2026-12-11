@@ -72,8 +72,16 @@ cat > "$LY_DROPIN_TMP" <<'EOF'
 ExecStartPre=-/usr/bin/udevadm settle --timeout=15
 ExecStartPre=-/usr/lib/systemd/systemd-vconsole-setup /dev/%I
 EOF
-if sudo install -D -m 0644 "$LY_DROPIN_TMP" /etc/systemd/system/ly@.service.d/console-ready.conf 2>&1 | tee -a "$LOG" \
-   && sudo systemctl daemon-reload 2>&1 | tee -a "$LOG"; then
+# Each step is tested through PIPESTATUS: `if cmd | tee` tests tee, which
+# always succeeds, so a failed install still printed [OK].
+_ly_rc=0
+sudo install -D -m 0644 "$LY_DROPIN_TMP" /etc/systemd/system/ly@.service.d/console-ready.conf 2>&1 | tee -a "$LOG"
+[ "${PIPESTATUS[0]}" -eq 0 ] || _ly_rc=1
+if [ "$_ly_rc" -eq 0 ]; then
+  sudo systemctl daemon-reload 2>&1 | tee -a "$LOG"
+  [ "${PIPESTATUS[0]}" -eq 0 ] || _ly_rc=1
+fi
+if [ "$_ly_rc" -eq 0 ]; then
   printf "${OK} ly waits for the console font (ly@.service.d/console-ready.conf)\n" | tee -a "$LOG"
 else
   printf "${WARN} Could not install the ly console drop-in - the login screen may come up garbled now and then\n" | tee -a "$LOG"

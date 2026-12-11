@@ -1,7 +1,8 @@
 diff --git a/source/view.c b/source/view.c
+index 93addb3..d0d96cd 100644
 --- a/source/view.c
 +++ b/source/view.c
-@@ -635,6 +635,20 @@
+@@ -689,6 +689,20 @@ inline static void rofi_view_nav_last(RofiViewState *state) {
    // state->selected = state->filtered_lines - 1;
    listview_set_selected(state->list_view, -1);
  }
@@ -22,7 +23,7 @@ diff --git a/source/view.c b/source/view.c
  static void selection_changed_user_callback(unsigned int index,
                                              RofiViewState *state) {
    if (config.on_selection_changed == NULL)
-@@ -645,10 +659,12 @@
+@@ -699,10 +713,12 @@ static void selection_changed_user_callback(unsigned int index,
                                        &fstate, NULL, TRUE);
    char **args = NULL;
    int argv = 0;

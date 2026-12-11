@@ -1,28 +1,37 @@
-From 41dce11c77a90aed38dd32f304c6cc8b0a254674 Mon Sep 17 00:00:00 2001
+From d550c3653f1a33c211a7a30556348afb23ae2d62 Mon Sep 17 00:00:00 2001
 From: CarlosDLMC <delamorenacoco.carlos@gmail.com>
-Date: Thu, 5 Nov 2026 20:25:26 +0100
+Date: Fri, 11 Dec 2026 13:35:33 +0100
 Subject: [PATCH] feat: rotate the image a quarter turn left or right
 
-Toolbar buttons and Ctrl-R / Ctrl-Shift-R. The annotations are baked
-into the image, which is turned and refitted; the crop follows. Undo
-and redo restore the image and its annotations.
+Toolbar buttons and Ctrl-R / Ctrl-Shift-R (the rotate-right and
+rotate-left commands, so they can be rebound). The annotations are baked
+into the image, which is turned and refitted; like a save without a
+crop, the image grows to keep annotations that reach past it. The crop
+follows. Undo and redo restore the image and its annotations.
+
+The numbered markers baked in stay on screen, so a clear-all after a
+turn (0.23.0 starts the marker numbers at 1 again) goes on after the
+highest of them; once the turn is undone, it starts at 1 again.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  build.rs                |   1 +
- src/femtovg_area/imp.rs | 171 +++++++++++++++++++++++++++++++++++++++-
- src/femtovg_area/mod.rs |   8 ++
- src/main.rs             |   5 ++
- src/sketch_board.rs     |  23 +++++-
- src/tools/crop.rs       |  14 ++++
- src/ui/toolbars.rs      |  18 +++++
- 7 files changed, 238 insertions(+), 2 deletions(-)
+ config.toml             |   2 +
+ src/femtovg_area/imp.rs | 208 +++++++++++++++++++++++++++++++++++++++-
+ src/femtovg_area/mod.rs |  15 +++
+ src/keybindings.rs      |   8 ++
+ src/sketch_board.rs     |  32 ++++++-
+ src/tools/crop.rs       |  23 +++++
+ src/tools/marker.rs     |   7 ++
+ src/tools/mod.rs        |   5 +-
+ src/ui/toolbars.rs      |  18 ++++
+ 10 files changed, 314 insertions(+), 5 deletions(-)
 
 diff --git a/build.rs b/build.rs
-index 657def4..3eedb16 100644
+index 70782a3..a54225f 100644
 --- a/build.rs
 +++ b/build.rs
-@@ -57,6 +57,7 @@ fn main() -> Result<(), io::Error> {
+@@ -58,6 +58,7 @@ fn main() -> Result<(), io::Error> {
              "highlight-regular",
              "arrow-redo-filled",
              "arrow-undo-filled",
@@ -30,126 +39,143 @@ index 657def4..3eedb16 100644
              "recycling-bin",
              "save-regular",
              "save-multiple-regular",
+diff --git a/config.toml b/config.toml
+index fe0b1b3..9e37ce5 100644
+--- a/config.toml
++++ b/config.toml
+@@ -233,6 +233,8 @@ fill = true
+ "<Shift>Delete" = "clear-all"
+ "<Control>z" = "undo"
+ "<Control>y" = "redo"
++"<Shift><Control>r" = "rotate-left"
++"<Control>r" = "rotate-right"
+ 
+ "v" = "pointer"
+ "c" = "crop"
 diff --git a/src/femtovg_area/imp.rs b/src/femtovg_area/imp.rs
-index f147174..d29d1ed 100644
+index bb76c63..a83f053 100644
 --- a/src/femtovg_area/imp.rs
 +++ b/src/femtovg_area/imp.rs
-@@ -24,9 +24,10 @@ use crate::{
-     APP_CONFIG,
-     configuration::Action,
-     math::{Vec2D, rect_ensure_in_bounds, rect_round},
--    sketch_board::SketchBoardInput,
-+    sketch_board::{SketchBoard, SketchBoardInput, SketchBoardOutput},
-     tools::{CropTool, Drawable, Tool},
+@@ -17,7 +17,7 @@ use femtovg::{
  };
-+use relm4::gtk::gdk_pixbuf::PixbufRotation;
+ use fontconfig::Fontconfig;
+ use gtk::{glib, prelude::*, subclass::prelude::*};
+-use relm4::gtk::gdk_pixbuf::Pixbuf;
++use relm4::gtk::gdk_pixbuf::{Pixbuf, PixbufRotation};
+ use relm4::{Sender, gtk};
+ use resource::resource;
  
- use super::{font_stack, set_font_stack};
+@@ -29,8 +29,8 @@ use crate::{
+     epoxy,
+     logging::{LogLevel, log},
+     math::Vec2D,
+-    sketch_board::SketchBoardInput,
+-    tools::{Drawable, RenderingMode, Tool, Tools, spotlight::render_spotlights},
++    sketch_board::{SketchBoard, SketchBoardInput},
++    tools::{Crop, Drawable, RenderingMode, Tool, Tools, spotlight::render_spotlights},
+ };
  
-@@ -59,11 +60,25 @@ pub struct FemtoVgAreaMut {
-     drag_offset: Vec2D,
+ const TRANSPARENCY_SQUARE_SIZE: usize = 64;
+@@ -67,6 +67,13 @@ pub struct FemtoVgAreaMut {
      is_drag: bool,
      is_reset: bool,
-+    // rotations requested by the toolbar, applied on the next render (they
-+    // need the GL canvas to bake the annotations into the image)
+     hidden_drawable_index: Option<usize>,
++    // rotations asked for, done on the next render: they need the GL canvas
++    // to bake the annotations into the image
 +    pending_rotations: Vec<bool>,
-+    // GL images of replaced backgrounds, deleted on the next render
-+    stale_images: Vec<ImageId>,
++    // GL images of a replaced image, deleted on the next render
++    stale_images: Vec<femtovg::ImageId>,
 +    // the image changed size (rotation, or its undo/redo): refit the view
 +    size_changed: bool,
  }
  
  enum HistoryEntry {
-     Drawable(Box<dyn Drawable>),
-     ClearAll(Vec<Box<dyn Drawable>>),
+@@ -84,6 +91,12 @@ enum HistoryEntry {
+         index: usize,
+         new_index: usize,
+     },
 +    // the image before (on the undo stack) or after (on the redo stack) a
-+    // 90 degree rotation, with the annotations that were baked into it
++    // quarter turn, with the annotations it had then
 +    Rotate {
-+        clockwise: bool,
 +        background: Pixbuf,
 +        drawables: Vec<Box<dyn Drawable>>,
 +    },
  }
  
  #[glib::object_subclass]
-@@ -123,6 +138,30 @@ impl GLAreaImpl for FemtoVGArea {
+@@ -144,6 +157,31 @@ impl GLAreaImpl for FemtoVGArea {
          let font = self.font.borrow().unwrap(); // this unwrap is safe as long as we call "ensure_canvas" before
          let mut actions = self.request_render.borrow_mut();
  
-+        // rotations and image size changes
-+        let size_update = match self
++        // rotations, and a new image size after them or their undo/redo
++        let new_size = match self
 +            .inner()
 +            .as_mut()
 +            .expect("Did you call init before using FemtoVgArea?")
 +            .apply_rotations(canvas, font)
 +        {
-+            Ok(u) => u,
++            Ok(size) => size,
 +            Err(e) => {
-+                eprintln!("Error while rotating image: {e}");
++                log_with_severity(
++                    &format!("Error while rotating the image: {e}"),
++                    LogLevel::Error,
++                    LogSeverity::High,
++                );
 +                None
 +            }
 +        };
-+        if let Some((image_size, crop_size)) = size_update
-+            && let Some(sender) = self.sender.borrow().as_ref()
-+        {
-+            sender.emit(SketchBoardInput::Output(SketchBoardOutput::ImageSizeChanged(
-+                image_size,
-+            )));
-+            sender.emit(SketchBoardInput::Output(SketchBoardOutput::DimensionsUpdate(
-+                crop_size,
-+            )));
++        if let Some(size) = new_size {
++            self.sender
++                .borrow()
++                .as_ref()
++                .expect("Did you call init before using FemtoVgArea?")
++                .emit(SketchBoardInput::ImageSizeChanged(size));
 +        }
 +
          // if we got requested to render a frame
-         if let Some(a) = actions.take() {
-             // render image
-@@ -187,6 +226,9 @@ impl FemtoVGArea {
-             last_scale: initial_scale,
+         if let Some(a) = actions.take()
+             // only render if there are actions (save, copy, etc.) to process
+@@ -234,6 +272,9 @@ impl FemtoVGArea {
              is_drag: false,
              is_reset: false,
+             hidden_drawable_index: None,
 +            pending_rotations: Vec::new(),
 +            stale_images: Vec::new(),
 +            size_changed: false,
          });
          self.sender.borrow_mut().replace(sender);
      }
-@@ -346,6 +388,17 @@ impl FemtoVgAreaMut {
-                 self.restore_clear_all(drawables);
+@@ -556,6 +597,14 @@ impl FemtoVgAreaMut {
+                 }
                  true
              }
 +            Some(HistoryEntry::Rotate {
-+                clockwise,
 +                background,
 +                drawables,
 +            }) => {
-+                let (w, h) = self.image_size();
-+                let entry = self.swap_image(clockwise, background, drawables);
-+                self.crop_tool.borrow_mut().rotate(!clockwise, w, h);
++                let entry = self.swap_image(background, drawables);
 +                self.redo_stack.push(entry);
 +                true
 +            }
              None => false,
          }
      }
-@@ -363,6 +416,17 @@ impl FemtoVgAreaMut {
-                 self.apply_clear_all();
+@@ -609,6 +658,14 @@ impl FemtoVgAreaMut {
+                 }
                  true
              }
 +            Some(HistoryEntry::Rotate {
-+                clockwise,
 +                background,
 +                drawables,
 +            }) => {
-+                let (w, h) = self.image_size();
-+                let entry = self.swap_image(clockwise, background, drawables);
-+                self.crop_tool.borrow_mut().rotate(clockwise, w, h);
++                let entry = self.swap_image(background, drawables);
 +                self.undo_stack.push(entry);
 +                true
 +            }
              None => false,
          }
      }
-@@ -410,6 +474,99 @@ impl FemtoVgAreaMut {
+@@ -656,6 +713,139 @@ impl FemtoVgAreaMut {
          self.active_tool = active_tool;
      }
  
@@ -157,44 +183,75 @@ index f147174..d29d1ed 100644
 +        self.pending_rotations.push(clockwise);
 +    }
 +
-+    fn image_size(&self) -> (f32, f32) {
-+        (
-+            self.background_image.width() as f32,
-+            self.background_image.height() as f32,
-+        )
++    // The marker numbering started again (clear all): it goes on after the
++    // markers the rotations on the undo stack baked into the image, which
++    // are still on screen. An undone rotation, on the redo stack, is not.
++    pub fn handle_reset_baked(&mut self) {
++        for entry in &mut self.undo_stack {
++            if let HistoryEntry::Rotate { drawables, .. } = entry {
++                for d in drawables.iter_mut() {
++                    d.handle_reset_baked();
++                }
++            }
++        }
 +    }
 +
 +    // Put `background` and `drawables` in place of the current ones and
 +    // return the current ones as the history entry that swaps them back.
 +    fn swap_image(
 +        &mut self,
-+        clockwise: bool,
 +        background: Pixbuf,
 +        drawables: Vec<Box<dyn Drawable>>,
 +    ) -> HistoryEntry {
 +        let background = std::mem::replace(&mut self.background_image, background);
 +        let drawables = std::mem::replace(&mut self.drawables, drawables);
-+        if let Some(id) = self.background_image_id.take() {
-+            self.stale_images.push(id);
-+        }
++        // what is cached of the old image
++        self.source_image = None;
++        self.stale_images
++            .extend(self.background_image_id_aliased.take());
++        self.stale_images
++            .extend(self.background_image_id_noaliasing.take());
++        self.stale_images
++            .extend(self.spotlight_source.take().map(|(id, _)| id));
++        self.hidden_drawable_index = None;
 +        self.size_changed = true;
 +        HistoryEntry::Rotate {
-+            clockwise,
 +            background,
 +            drawables,
 +        }
 +    }
 +
-+    // Bake the annotations into the image and turn it a quarter. The old
-+    // image and annotations go on the undo stack.
++    // Bake the annotations into the image and turn it a quarter. Like a save
++    // without a crop, the image grows to take in annotations that reach past
++    // it. The crop is turned with it, and the old image and annotations go on
++    // the undo stack.
 +    fn rotate(
 +        &mut self,
 +        canvas: &mut femtovg::Canvas<femtovg::renderer::OpenGl>,
 +        font: FontId,
 +        clockwise: bool,
 +    ) -> Result<()> {
-+        let (w, h) = self.image_size();
-+        let baked = self.render_region(canvas, font, Vec2D::zero(), Vec2D::new(w, h))?;
++        let (mut tl, mut br) = (
++            Vec2D::zero(),
++            Vec2D::new(
++                self.background_image.width() as f32,
++                self.background_image.height() as f32,
++            ),
++        );
++        for d in self
++            .drawables
++            .iter()
++            .filter(|d| d.get_rendering_mode() != RenderingMode::Crop)
++        {
++            if let Some((a, b)) = d.get_bounding_box() {
++                tl = tl.min(a);
++                br = br.max(b);
++            }
++        }
++        let pos = Vec2D::new(tl.x.floor(), tl.y.floor());
++        let size = Vec2D::new(br.x.ceil(), br.y.ceil()) - pos;
++
++        let baked = self.render_region(canvas, font, pos, size)?;
 +        let rotated = SketchBoard::image_to_pixbuf(baked)
 +            .rotate_simple(if clockwise {
 +                PixbufRotation::Clockwise
@@ -202,21 +259,32 @@ index f147174..d29d1ed 100644
 +                PixbufRotation::Counterclockwise
 +            })
 +            .ok_or_else(|| anyhow::anyhow!("could not rotate the image"))?;
-+        let entry = self.swap_image(clockwise, rotated, Vec::new());
++
++        let crop = self
++            .drawables
++            .iter()
++            .find(|d| d.get_rendering_mode() == RenderingMode::Crop)
++            .map(|d| {
++                let mut crop = d.clone_box();
++                if let Some(c) = crop.as_any_mut().downcast_mut::<Crop>() {
++                    c.rotate(clockwise, pos, size);
++                }
++                crop
++            });
++
++        let entry = self.swap_image(rotated, crop.into_iter().collect());
 +        self.undo_stack.push(entry);
 +        self.redo_stack.clear();
-+        self.crop_tool.borrow_mut().rotate(clockwise, w, h);
 +        Ok(())
 +    }
 +
-+    // Run the requested rotations, free replaced images and refit the view
-+    // when the image changed size. Returns the new image size and crop size.
-+    #[allow(clippy::type_complexity)]
++    // Run the asked for rotations, free the GL images of replaced images and
++    // refit the view when the image changed size. Returns the new size.
 +    pub fn apply_rotations(
 +        &mut self,
 +        canvas: &mut femtovg::Canvas<femtovg::renderer::OpenGl>,
 +        font: FontId,
-+    ) -> Result<Option<((i32, i32), Option<(i32, i32)>)>> {
++    ) -> Result<Option<Vec2D>> {
 +        let mut result = Ok(());
 +        for clockwise in std::mem::take(&mut self.pending_rotations) {
 +            result = self.rotate(canvas, font, clockwise);
@@ -238,25 +306,23 @@ index f147174..d29d1ed 100644
 +        self.reset_drag_offset();
 +        self.update_transformation(canvas);
 +
-+        let (w, h) = self.image_size();
-+        let crop = self.crop_tool.borrow().get_crop().map(|c| {
-+            let (_, size) = c.get_rectangle();
-+            (size.x.round() as i32, size.y.round() as i32)
-+        });
-+        Ok(Some(((w as i32, h as i32), crop)))
++        Ok(Some(Vec2D::new(
++            self.background_image.width() as f32,
++            self.background_image.height() as f32,
++        )))
 +    }
 +
      pub fn render_native_resolution(
          &mut self,
          canvas: &mut femtovg::Canvas<femtovg::renderer::OpenGl>,
-@@ -433,6 +590,18 @@ impl FemtoVgAreaMut {
-             .filter(|(_, size)| !size.is_zero())
-             .unwrap_or(bounds);
+@@ -699,6 +889,18 @@ impl FemtoVgAreaMut {
+             return Err(anyhow::anyhow!("Invalid crop"));
+         }
  
 +        self.render_region(canvas, font, pos, size)
 +    }
 +
-+    // Render the image and its annotations (no crop overlay) at native
++    // Render the image and its annotations (no crop or selection) at native
 +    // resolution, limited to the rectangle at `pos` of `size`.
 +    fn render_region(
 +        &mut self,
@@ -265,14 +331,14 @@ index f147174..d29d1ed 100644
 +        pos: Vec2D,
 +        size: Vec2D,
 +    ) -> anyhow::Result<ImgVec<RGBA8>> {
-         // create render-target
-         let image_id = canvas.create_image_empty(
-             size.x as usize,
+         log(
+             &format!("Rendering native resolution with size: {:?}", size),
+             LogLevel::Debug,
 diff --git a/src/femtovg_area/mod.rs b/src/femtovg_area/mod.rs
-index cafda09..71ca17e 100644
+index 0f35ea2..52cdff8 100644
 --- a/src/femtovg_area/mod.rs
 +++ b/src/femtovg_area/mod.rs
-@@ -69,6 +69,14 @@ impl FemtoVGArea {
+@@ -146,6 +146,21 @@ impl FemtoVGArea {
              .expect("Did you call init before using FemtoVgArea?")
              .redo()
      }
@@ -284,52 +350,70 @@ index cafda09..71ca17e 100644
 +            .request_rotation(clockwise);
 +        gtk::prelude::GLAreaExt::queue_render(self);
 +    }
++    pub fn handle_reset_baked(&mut self) {
++        self.imp()
++            .inner()
++            .as_mut()
++            .expect("Did you call init before using FemtoVgArea?")
++            .handle_reset_baked();
++    }
      pub fn request_render(&self, actions: &[Action]) {
          self.imp().request_render(actions);
      }
-diff --git a/src/main.rs b/src/main.rs
-index affbe6e..f183f26 100644
---- a/src/main.rs
-+++ b/src/main.rs
-@@ -81,6 +81,7 @@ enum AppInput {
-     ScaleFactorChanged,
-     FullscreenChanged(bool),
-     DimensionsUpdate(Option<(i32, i32)>),
-+    ImageSizeChanged((i32, i32)),
-     ToolEditingChanged(bool),
- }
+diff --git a/src/keybindings.rs b/src/keybindings.rs
+index 47f41d0..92d4d39 100644
+--- a/src/keybindings.rs
++++ b/src/keybindings.rs
+@@ -42,6 +42,8 @@ pub enum ShortcutCommand {
+     SelectTool(Tools),
+     Undo,
+     Redo,
++    RotateLeft,
++    RotateRight,
+     RunAction(Action),
+     PasteImage,
  
-@@ -312,6 +313,9 @@ impl Component for App {
-                     .sender()
-                     .emit(StyleToolbarInput::DimensionsChanged(d));
-             }
-+            AppInput::ImageSizeChanged(size) => {
-+                self.image_dimensions = size;
-+            }
-             AppInput::ToolEditingChanged(editing) => {
-                 self.tools_toolbar
-                     .sender()
-@@ -357,6 +361,7 @@ impl Component for App {
-                     SketchBoardOutput::DimensionsUpdate(dimensions) => {
-                         AppInput::DimensionsUpdate(dimensions)
-                     }
-+                    SketchBoardOutput::ImageSizeChanged(size) => AppInput::ImageSizeChanged(size),
-                     SketchBoardOutput::ToolEditingChanged(editing) => {
-                         AppInput::ToolEditingChanged(editing)
-                     }
+@@ -83,6 +85,8 @@ impl fmt::Display for ShortcutCommand {
+             ShortcutCommand::ClearAll => "clear-all",
+             ShortcutCommand::Undo => "undo",
+             ShortcutCommand::Redo => "redo",
++            ShortcutCommand::RotateLeft => "rotate-left",
++            ShortcutCommand::RotateRight => "rotate-right",
+             ShortcutCommand::SelectTool(tool) => {
+                 write!(f, "{}", tool.to_string().to_lowercase())?;
+                 return Ok(());
+@@ -159,6 +163,8 @@ impl FromStr for ShortcutCommand {
+             "clear-all" => Ok(ShortcutCommand::ClearAll),
+             "undo" => Ok(ShortcutCommand::Undo),
+             "redo" => Ok(ShortcutCommand::Redo),
++            "rotate-left" => Ok(ShortcutCommand::RotateLeft),
++            "rotate-right" => Ok(ShortcutCommand::RotateRight),
+             "select-tool" => Ok(ShortcutCommand::SelectTool(Tools::Rectangle)),
+             "save-to-file" => Ok(ShortcutCommand::RunAction(Action::SaveToFile)),
+             "save-to-file-as" => Ok(ShortcutCommand::RunAction(Action::SaveToFileAs)),
+@@ -405,6 +411,8 @@ impl ShortcutRegistry {
+         registry.add_key_binding("<Control>1", SC::Scale(0)); // fit to window
+         registry.add_key_binding("<Control>z", SC::Undo);
+         registry.add_key_binding("<Control>y", SC::Redo);
++        registry.add_key_binding("<Shift><Control>r", SC::RotateLeft);
++        registry.add_key_binding("<Control>r", SC::RotateRight);
+         registry.add_key_binding("v", SC::SelectTool(Tools::Pointer));
+         registry.add_key_binding("c", SC::SelectTool(Tools::Crop));
+         registry.add_key_binding("p", SC::SelectTool(Tools::Pen));
 diff --git a/src/sketch_board.rs b/src/sketch_board.rs
-index 6e96971..3abab87 100644
+index deacbce..af72b29 100644
 --- a/src/sketch_board.rs
 +++ b/src/sketch_board.rs
-@@ -54,6 +54,7 @@ pub enum SketchBoardOutput {
-     ToolSwitchShortcut(Tools),
-     ColorSwitchShortcut(u64),
-     DimensionsUpdate(Option<(i32, i32)>),
-+    ImageSizeChanged((i32, i32)),
-     ToolEditingChanged(bool),
- }
- 
-@@ -284,7 +285,7 @@ impl SketchBoard {
+@@ -60,6 +60,8 @@ pub enum SketchBoardInput {
+     Exit,
+     ScaleFactorChanged,
+     ShapeDimensionsUpdate(Vec2D),
++    /// the image was turned, or the turn undone or redone
++    ImageSizeChanged(Vec2D),
+     /// show the size a save would produce again, e.g. after a shape was not created
+     OutputDimensionsUpdate,
+     /// delta from the start to the end of a line, shown as length and angle
+@@ -524,7 +526,7 @@ impl SketchBoard {
          self.renderer.queue_render();
      }
  
@@ -338,108 +422,187 @@ index 6e96971..3abab87 100644
          let (buf, w, h) = image.into_contiguous_buf();
  
          Pixbuf::from_bytes(
-@@ -748,6 +749,13 @@ impl SketchBoard {
+@@ -1063,6 +1065,8 @@ impl SketchBoard {
+ 
+         // Reset marker numbering after drawable undo hooks ran.
+         self.tools.get(&Tools::Marker).borrow_mut().handle_reset();
++        // but not to a number a rotation baked into the image
++        self.renderer.handle_reset_baked();
+ 
+         if did_reset {
+             ToolUpdateResult::Redraw
+@@ -1071,6 +1075,19 @@ impl SketchBoard {
          }
      }
  
-+    fn handle_rotate(&mut self, clockwise: bool) -> ToolUpdateResult {
-+        // commit a drawing in progress so it is rotated with the image
++    fn handle_rotate(
++        &mut self,
++        clockwise: bool,
++        sender: &ComponentSender<Self>,
++    ) -> ToolUpdateResult {
++        // commit a drawing in progress so it is turned with the image
 +        self.deactivate_active_tool();
++        self.renderer.set_hidden_drawable_index(None);
++        self.deselect(sender);
 +        self.renderer.rotate(clockwise);
-+        ToolUpdateResult::Unmodified
++        ToolUpdateResult::Redraw
 +    }
 +
-     fn handle_resize(&mut self) -> ToolUpdateResult {
-         self.renderer.reset_size(0.);
-         self.renderer.request_render(&[]);
-@@ -867,6 +875,8 @@ impl SketchBoard {
+     fn handle_scale(&mut self, scale: u16) -> ToolUpdateResult {
+         let scale = ((scale as f32 / 100.0) * 100.0).round() / 100.0;
+         self.renderer.reset_size(scale);
+@@ -1453,6 +1470,8 @@ impl SketchBoard {
+             ToolbarEvent::CopyClipboard => self.handle_action(&[Action::SaveToClipboard]),
+             ToolbarEvent::Undo => self.handle_undo(&sender),
+             ToolbarEvent::Redo => self.handle_redo(&sender),
++            ToolbarEvent::RotateLeft => self.handle_rotate(false, &sender),
++            ToolbarEvent::RotateRight => self.handle_rotate(true, &sender),
+             ToolbarEvent::ClearAll => self.handle_clear_all(&sender),
+             ToolbarEvent::ToggleFill => {
+                 self.style.fill = !self.style.fill;
+@@ -1654,6 +1673,8 @@ impl SketchBoard {
              }
-             ToolbarEvent::SaveFileAs => self.handle_action(&[Action::SaveToFileAs]),
-             ToolbarEvent::Resize => self.handle_resize(),
-+            ToolbarEvent::RotateLeft => self.handle_rotate(false),
-+            ToolbarEvent::RotateRight => self.handle_rotate(true),
-             ToolbarEvent::OriginalScale => self.handle_original_scale(),
-             ToolbarEvent::ToolCommit => self.active_tool.borrow_mut().handle_deactivated(),
-             ToolbarEvent::ToolDismiss => self.active_tool.borrow_mut().handle_dismissed(),
-@@ -1128,6 +1138,17 @@ impl Component for SketchBoard {
-                                 && ke.modifier == ModifierType::CONTROL_MASK
-                             {
-                                 self.handle_redo()
-+                            } else if (ke.is_one_of(Key::r, KeyMappingId::UsR)
-+                                || ke.is_one_of(Key::R, KeyMappingId::UsR))
-+                                && ke.modifier == ModifierType::CONTROL_MASK
-+                            {
-+                                self.handle_rotate(true)
-+                            } else if (ke.is_one_of(Key::r, KeyMappingId::UsR)
-+                                || ke.is_one_of(Key::R, KeyMappingId::UsR))
-+                                && ke.modifier
-+                                    == (ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK)
-+                            {
-+                                self.handle_rotate(false)
-                             } else if ke.is_one_of(Key::t, KeyMappingId::UsT)
-                                 && ke.modifier == ModifierType::CONTROL_MASK
-                             {
+             ShortcutCommand::Undo => self.handle_undo(&sender),
+             ShortcutCommand::Redo => self.handle_redo(&sender),
++            ShortcutCommand::RotateLeft => self.handle_rotate(false, &sender),
++            ShortcutCommand::RotateRight => self.handle_rotate(true, &sender),
+             ShortcutCommand::ToggleToolbars => self.handle_toggle_toolbars_display(sender),
+             ShortcutCommand::RunAction(action) => {
+                 self.renderer.request_render(&[action]);
+@@ -2128,6 +2149,15 @@ impl Component for SketchBoard {
+                 self.emit_shape_dimensions(&sender, self.current_output_dimensions());
+                 ToolUpdateResult::Unmodified
+             }
++            SketchBoardInput::ImageSizeChanged(size) => {
++                self.image_bounds = (Vec2D::zero(), size);
++                self.tools
++                    .get(&Tools::Crop)
++                    .borrow_mut()
++                    .set_image_size(size);
++                self.emit_shape_dimensions(&sender, self.current_output_dimensions());
++                ToolUpdateResult::Unmodified
++            }
+             SketchBoardInput::LineDimensionsUpdate(delta) => {
+                 sender
+                     .output_sender()
 diff --git a/src/tools/crop.rs b/src/tools/crop.rs
-index 9ff493b..58f2ce1 100644
+index 57b0628..b0bf754 100644
 --- a/src/tools/crop.rs
 +++ b/src/tools/crop.rs
-@@ -183,6 +183,20 @@ impl CropTool {
-             None => None,
-         }
+@@ -207,6 +207,29 @@ impl Crop {
+             .send(SketchBoardInput::ShapeDimensionsUpdate(self.size))
+             .ok();
      }
 +
-+    // Follow a quarter turn of an image that was `w` x `h` before it.
-+    pub fn rotate(&mut self, clockwise: bool, w: f32, h: f32) {
-+        if let Some(c) = &mut self.crop {
-+            let (pos, size) = c.get_rectangle();
-+            c.pos = if clockwise {
-+                Vec2D::new(h - (pos.y + size.y), pos.x)
-+            } else {
-+                Vec2D::new(pos.y, w - (pos.x + size.x))
-+            };
-+            c.size = Vec2D::new(size.y, size.x);
-+        }
-+        self.action = None;
++    // Follow a quarter turn of the image. The turned area started at `offset`
++    // of the old image and was `size` big (it takes in annotations that reach
++    // past the image); it is the new image.
++    pub fn rotate(&mut self, clockwise: bool, offset: Vec2D, size: Vec2D) {
++        let (tl, br) =
++            math::ensure_bounding_box(self.top_left - offset, self.top_left + self.size - offset);
++        let (tl, br) = if clockwise {
++            (
++                Vec2D::new(size.y - br.y, tl.x),
++                Vec2D::new(size.y - tl.y, br.x),
++            )
++        } else {
++            (
++                Vec2D::new(tl.y, size.x - br.x),
++                Vec2D::new(br.y, size.x - tl.x),
++            )
++        };
++        self.top_left = tl;
++        self.size = br - tl;
++        self.origin = tl;
++        self.image_size = Vec2D::new(size.y, size.x);
 +    }
  }
  
- impl CropHandle {
+ impl Drawable for Crop {
+diff --git a/src/tools/marker.rs b/src/tools/marker.rs
+index a2d04a9..a480839 100644
+--- a/src/tools/marker.rs
++++ b/src/tools/marker.rs
+@@ -198,6 +198,13 @@ impl Drawable for Marker {
+     fn handle_redo(&mut self) {
+         *self.tool_next_number.borrow_mut() = self.number + 1;
+     }
++
++    // Baked into the image, its number stays on screen after a clear all:
++    // the numbering goes on after it rather than repeat it.
++    fn handle_reset_baked(&mut self) {
++        let mut next = self.tool_next_number.borrow_mut();
++        *next = (*next).max(self.number.saturating_add(1));
++    }
+ }
+ 
+ impl MarkerTool {
+diff --git a/src/tools/mod.rs b/src/tools/mod.rs
+index 4de172a..be17ddc 100644
+--- a/src/tools/mod.rs
++++ b/src/tools/mod.rs
+@@ -266,6 +266,9 @@ pub trait Drawable: DrawableClone + Debug + AsAny {
+     -> Result<()>;
+     fn handle_undo(&mut self) {}
+     fn handle_redo(&mut self) {}
++    /// Called when the marker numbering starts again (clear all) for each
++    /// drawable a rotation baked into the image: it is still on screen.
++    fn handle_reset_baked(&mut self) {}
+     fn get_rendering_mode(&self) -> RenderingMode {
+         RenderingMode::Default
+     }
+@@ -486,7 +489,7 @@ use self::{brush::BrushTool, marker::MarkerTool};
+ use crate::tools::pixelate::PixelateMode;
+ pub use arrow::ArrowTool;
+ pub use blur::BlurTool;
+-pub use crop::CropTool;
++pub use crop::{Crop, CropTool};
+ pub use ellipse::EllipseTool;
+ pub use highlight::{HighlightTool, Highlighters};
+ pub use image::{ImagePlacement, ImageTool};
 diff --git a/src/ui/toolbars.rs b/src/ui/toolbars.rs
-index af439d4..ccd21a3 100644
+index 71136bc..d2ed24e 100644
 --- a/src/ui/toolbars.rs
 +++ b/src/ui/toolbars.rs
-@@ -54,6 +54,8 @@ pub enum ToolbarEvent {
-     SaveFileAs,
-     Resize,
-     OriginalScale,
+@@ -70,6 +70,8 @@ pub enum ToolbarEvent {
+     SizePresetSelected(SizePreset),
+     Redo,
+     Undo,
 +    RotateLeft,
 +    RotateRight,
-     ToolCommit,
-     ToolDismiss,
- }
-@@ -133,6 +135,22 @@ impl SimpleComponent for ToolsToolbar {
-                 set_focusable: false,
-                 set_hexpand: false,
- 
+     SaveFile,
+     CopyClipboard,
+     ToggleFill,
+@@ -239,6 +241,20 @@ impl SimpleComponent for ToolsToolbar {
+                 connect_clicked[sender] => move |_| {sender.output_sender().emit(ToolbarEvent::ClearAll);},
+             },
+             gtk::Separator {},
++            #[name(rotate_left_button)]
++            gtk::Button {
++                set_focusable: false,
++                set_hexpand: false,
 +                set_icon_name: "arrow-counterclockwise-regular",
-+                set_tooltip: "Rotate left (Ctrl-Shift-R)",
 +                connect_clicked[sender] => move |_| {sender.output_sender().emit(ToolbarEvent::RotateLeft);},
 +            },
++            #[name(rotate_right_button)]
 +            gtk::Button {
 +                set_focusable: false,
 +                set_hexpand: false,
-+
 +                set_icon_name: "arrow-clockwise-regular",
-+                set_tooltip: "Rotate right (Ctrl-R)",
 +                connect_clicked[sender] => move |_| {sender.output_sender().emit(ToolbarEvent::RotateRight);},
 +            },
-+            gtk::Button {
-+                set_focusable: false,
-+                set_hexpand: false,
-+
-                 set_icon_name: "arrow-undo-filled",
-                 set_tooltip: "Undo (Ctrl-Z)",
-                 connect_clicked[sender] => move |_| {sender.output_sender().emit(ToolbarEvent::Undo);},
+             #[name(undo_button)]
+             gtk::Button {
+                 set_focusable: false,
+@@ -495,6 +511,8 @@ impl SimpleComponent for ToolsToolbar {
+             (SC::Scale(100), &widgets.original_scale_button),
+             (SC::Scale(0), &widgets.fit_to_window_button),
+             (SC::ClearAll, &widgets.reset_button),
++            (SC::RotateLeft, &widgets.rotate_left_button),
++            (SC::RotateRight, &widgets.rotate_right_button),
+             (SC::Undo, &widgets.undo_button),
+             (SC::Redo, &widgets.redo_button),
+             // in between are the tools
 -- 
-2.56.0
+2.56.1
 

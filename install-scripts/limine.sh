@@ -252,7 +252,27 @@ if ! diff -q <(entries "$TMP.orig") <(entries "$TMP") >/dev/null; then
   diff <(entries "$TMP.orig") <(entries "$TMP") | head -20 | tee -a "$LOG"
   rm -f "$TMP" "$TMP.orig"; exit 1
 fi
-sudo cp "$TMP" "$CONF"; sudo sync
+# Checked: under Global_functions.sh's set -e a failed cp ended the script on
+# the spot with nothing printed, and a cp that fails part-way (a full ESP)
+# leaves limine.conf cut short - a file the machine may not boot from. So the
+# copy from before this run goes back. A cp that fails before writing (a
+# read-only ESP) leaves it as it was: nothing to put back then.
+if ! sudo cp "$TMP" "$CONF"; then
+  if sudo cmp -s "$TMP.orig" "$CONF"; then
+    echo "${ERROR} Could not write $CONF (is $ESP_DIR full or read-only?) - it was not changed." | tee -a "$LOG"
+    rm -f "$TMP" "$TMP.orig"
+  else
+    echo "${ERROR} Could not write $CONF (is $ESP_DIR full or read-only?) - putting back the copy from before this run." | tee -a "$LOG"
+    if sudo cp "$TMP.orig" "$CONF"; then
+      sudo sync; rm -f "$TMP" "$TMP.orig"
+    else
+      rm -f "$TMP"
+      echo "${ERROR} Could not put it back either - $CONF may be damaged. Copy $TMP.orig over it by hand before you reboot." | tee -a "$LOG"
+    fi
+  fi
+  exit 1
+fi
+sudo sync
 # $TMP.orig is THIS run's pre-image and stays until enrollment is settled: the
 # .pre-theme file is the first-ever backup and may predate kernel updates.
 rm -f "$TMP"
@@ -269,7 +289,13 @@ if [ "$ENROLL" = yes ]; then
     echo "${OK} Config hash enrolled." | tee -a "$LOG"
   else
     echo "${ERROR} limine-enroll-config failed. Restoring the config from before this run so the machine still boots." | tee -a "$LOG"
-    sudo cp "$TMP.orig" "$CONF"; sudo sync; rm -f "$TMP.orig"; exit 1
+    # Checked, like the write above: under set -e a failed cp ended the script
+    # here with nothing said, leaving a config whose hash is not enrolled.
+    if ! sudo cp "$TMP.orig" "$CONF"; then
+      echo "${ERROR} Could not restore $CONF - Limine refuses it at boot, its hash is not enrolled. Copy $TMP.orig over it by hand before you reboot." | tee -a "$LOG"
+      exit 1
+    fi
+    sudo sync; rm -f "$TMP.orig"; exit 1
   fi
 fi
 rm -f "$TMP.orig"

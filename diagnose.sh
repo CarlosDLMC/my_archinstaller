@@ -126,6 +126,7 @@ essential_packages=(
 
 missing_packages=()
 build_bar=false
+build_mango=false
 for pkg in "${essential_packages[@]}"; do
     if pacman -Qi "$pkg" &>/dev/null; then
         printf "  ${OK} $pkg is installed\n"
@@ -134,6 +135,11 @@ for pkg in "${essential_packages[@]}"; do
         # has it, so `yay -S` below would fail for the whole list.
         problems=$((problems + 1)); printf "  ${ERROR} rust-bar (the bar) is MISSING\n"
         build_bar=true
+    elif [ "$pkg" = mangowm ]; then
+        # The patched mango, built from pkgbuilds/mangowm: `yay -S` below would
+        # install the repos' stock mangowm, which cannot run this config.
+        problems=$((problems + 1)); printf "  ${ERROR} mangowm (the patched mango) is MISSING\n"
+        build_mango=true
     else
         problems=$((problems + 1)); printf "  ${ERROR} $pkg is MISSING\n"
         missing_packages+=("$pkg")
@@ -175,6 +181,11 @@ fi
 if [ "$build_bar" = true ]; then
     printf "${INFO} To build and install the bar from rust-bar/, run:\n"
     printf "  $REPO_DIR/install-scripts/rust-bar.sh\n\n"
+fi
+if [ "$build_mango" = true ]; then
+    printf "${INFO} To build and install the patched mango from pkgbuilds/mangowm, run:\n"
+    printf "  $REPO_DIR/install-scripts/mango-patched.sh\n"
+    printf "${NOTE} Not yay -S mangowm: the repos' stock mangowm cannot run this config.\n\n"
 fi
 
 if [ ! -f ~/.config/mango/config.conf ]; then

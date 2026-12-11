@@ -80,7 +80,9 @@ prebuilt=""
 if pacman -T NVIDIA-MODULE >/dev/null 2>&1; then
   for _p in $(pacman -Qqs nvidia 2>/dev/null || true); do
     [ "$_p" = "$dkms_pkg" ] && continue
-    if LC_ALL=C pacman -Qi "$_p" 2>/dev/null | grep -qE '^Provides *:.*NVIDIA-MODULE'; then
+    # COLUMNS empty: pacman wraps the Provides list at $COLUMNS even into a
+    # pipe, and NVIDIA-MODULE could land on a line grep does not read.
+    if COLUMNS= LC_ALL=C pacman -Qi "$_p" 2>/dev/null | grep -qE '^Provides *:.*NVIDIA-MODULE'; then
       prebuilt="$_p"; break
     fi
   done

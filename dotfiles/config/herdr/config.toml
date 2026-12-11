@@ -184,3 +184,9 @@ key = "alt+g"
 type = "plugin_action"
 command = "git-changes.open"
 description = "git changes (commit window)"
+
+[[keys.command]]
+key = "alt+п"
+type = "plugin_action"
+command = "git-changes.open"
+description = "git changes (commit window)"

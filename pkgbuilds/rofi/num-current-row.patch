@@ -1,5 +1,5 @@
 diff --git a/include/view-internal.h b/include/view-internal.h
-index 3697f95..b553eda 100644
+index 20541ba..3e3b3ae 100644
 --- a/include/view-internal.h
 +++ b/include/view-internal.h
 @@ -119,6 +119,8 @@ struct RofiViewState {
@@ -12,10 +12,10 @@ index 3697f95..b553eda 100644
    /** Extra icon widget that shows the current selected entries text. */
    textbox *tb_current_entry;
 diff --git a/source/view.c b/source/view.c
-index 28d6fb0..292f132 100644
+index c162e57..93addb3 100644
 --- a/source/view.c
 +++ b/source/view.c
-@@ -660,6 +660,12 @@ static void selection_changed_callback(G_GNUC_UNUSED listview *lv,
+@@ -714,6 +714,12 @@ static void selection_changed_callback(G_GNUC_UNUSED listview *lv,
        state->previous_line = state->line_map[index];
      }
    }
@@ -28,7 +28,7 @@ index 28d6fb0..292f132 100644
    if (state->tb_current_entry) {
      if (index < state->filtered_lines) {
        int fstate = 0;
-@@ -1640,6 +1646,12 @@ static void rofi_view_add_widget(RofiViewState *state, widget *parent_widget,
+@@ -1705,6 +1711,12 @@ static void rofi_view_add_widget(RofiViewState *state, widget *parent_widget,
                         TB_AUTOWIDTH | TB_AUTOHEIGHT, NORMAL, "", 0, 0);
      box_add((box *)parent_widget, WIDGET(state->tb_filtered_rows), FALSE);
      defaults = NULL;

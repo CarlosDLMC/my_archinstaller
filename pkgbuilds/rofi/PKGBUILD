@@ -7,7 +7,10 @@
 # is open. The launcher (SUPER D) sets the variable: a file opened with
 # Shift+Enter in its ФАЙЛЫ tab floats beside rofi, and a click on that window
 # gives it the keyboard (seek, speed up a video) while rofi stays open; a click
-# on rofi takes it back. Every other rofi menu is unchanged.
+# on rofi takes it back. rofi's click-to-exit is off then: on by default on
+# Wayland since 2.1, it stretches rofi's surface over the whole screen to close
+# rofi on a click outside the menu, so no click would reach that window. Every
+# other rofi menu is unchanged.
 #
 # num-current-row.patch: a num-current-row widget, the position of the selected
 # row among the filtered ones - next to rofi's own num-filtered-rows and
@@ -16,7 +19,8 @@
 # clean "23 / 84721".
 #
 # blink-interval.patch: a blink-interval theme property, the ms between the
-# input cursor's on and off (rofi hard-codes 1200; still the default).
+# input cursor's on and off (rofi hard-codes 1200; still the default). Sent
+# upstream as rofi PR #2343, still open at 2.1.2.
 #
 # keep-list.patch: a keep-list script-mode option. A script answering an action
 # with it (and no rows) keeps the rows on screen - the filter and the selected
@@ -38,11 +42,12 @@
 # typed \ that matches no app ran it as a command: "Failed to parse"). `rofi
 # -e`, a message asked for on purpose, still shows.
 #
-# install-scripts/rofi-ondemand.sh builds this with makepkg. pkgrel is above
-# the repos' (1, CachyOS 1.1), so `pacman -Syu` keeps it - until the repos ship
-# a newer rofi, which replaces it with the stock build: the launcher then works
-# as before, without the click-to-focus. To follow, set the new pkgver, the
-# sha256 of its release tarball, and re-apply the patches.
+# install-scripts/rofi-ondemand.sh builds this with makepkg and puts rofi in
+# IgnorePkg, so `pacman -Syu` keeps it. pkgrel is above the repos' (1, CachyOS
+# 1.1), so the stock rofi a fresh install starts with is older and gets
+# replaced. Once the repos ship a newer rofi, a fresh install keeps that one,
+# without the patches, and the final check reports rofi-patched. To follow, set
+# the new pkgver, the sha256 of its release tarball, and rebase the patches.
 #
 # Also changed from Arch's copy: the source is the release tarball rather than
 # the git tag - it bundles libgwater/libnkutils (no submodules) and ships the
@@ -61,8 +66,8 @@
 # Contributor: SanskritFritz (gmail)
 
 pkgname=rofi
-pkgver=2.0.0
-pkgrel=7
+pkgver=2.1.2
+pkgrel=2
 pkgdesc="A window switcher, application launcher and dmenu replacement (on-demand focus, current-row, blink-interval, keep-list, entry-quoting and error-quits patches)"
 url="https://davatorium.github.io/rofi"
 arch=('x86_64')
@@ -80,14 +85,14 @@ source=("https://github.com/davatorium/rofi/releases/download/${pkgver}/rofi-${p
         'keep-list.patch'
         'quote-entry.patch'
         'error-quits.patch')
-sha256sums=('f81659b175306ff487e35d88d6b36128e85a793bfb56b64fa22c62eb54c4abd0'
+sha256sums=('f5321c8babb2c6cbecd133549f33fbeb62aa3051d8c191d62a2fa748f25d75d7'
             '0cd6f1360580f49647ceb7d169ab015f4998e778fd750ce3ad2e861f333824e3'
-            'b5b459b4334b0e529010539cfaaf35cd5da5a80d40a03bea42126714bd8a1b2c'
-            '473d3a4cd6e9469c1e72245e34fd6a637969a6fbc94c70e2ee05624eb6871d40'
-            '16a23289dfe7b53cb16e46462dc6e0f28041eb68016e530eadfe85a47d9689db'
-            '2e0cdd44c7c465e68fb4b545f29f98b4bf92d6401adc85ac84571bd515fc1ada'
-            '42ab4f0a9d33e559d6c0cd906791a6193f8e447d07410c6355d66b2c492f8c5c'
-            '9939f49aa454367cc895ee8a61bd6b972d36614977f1b61e6ca3b182b0047a48')
+            'd60c20ffc86c8a143911002d0060273338ca28f314a12f245c1b7dd1c8dd3bb2'
+            '9ba2991101006325fa11a75b591f6c57a57dde7b519f05089db5c6db6bd01740'
+            '975ad1a55529996ae08753241807924f723be33f4ec746c1a3e8cda8bd05525f'
+            '66ac203dea3583f535611f106bf7939ba3bcd195bda7890f1e404db787137fde'
+            '7981004cab3248edf877240b615e5da1710ee20de68d845d7440e282efe4e7ac'
+            '005522ea20613f0d7cbcf4e14cabe902ec26c6677c3bb3f37793a32b25f0782d')
 
 prepare() {
 	cd "${pkgname}-${pkgver}"

@@ -157,7 +157,9 @@ if pacman -Qq pulseaudio &>/dev/null; then
     # LC_ALL=C: pacman translates its field names ("Requerido por", "Krävs av"),
     # and on a non-English system this found nothing - pulseaudio-bluetooth then
     # stayed behind with its pulseaudio dependency gone, and broke the next -Syu.
-    for _p in $(LC_ALL=C pacman -Qi pulseaudio | sed -n 's/^Required By *: //p'); do
+    # COLUMNS empty: with COLUMNS in the environment pacman wraps the list even
+    # into a pipe, and the names on its next lines were missed.
+    for _p in $(COLUMNS= LC_ALL=C pacman -Qi pulseaudio | sed -n 's/^Required By *: //p'); do
         case "$_p" in pulseaudio-*) _pa_pkgs+=("$_p") ;; esac
     done
     echo "${NOTE} PulseAudio is installed, and this setup uses PipeWire: replacing ${_pa_pkgs[*]} with pipewire-pulse." | tee -a "$LOG"
@@ -1467,11 +1469,19 @@ execute_script "wifi_wired_toggle.sh"
 
 # copy fastfetch config if arch.png is not present. From the dotfiles: the
 # duplicate assets/fastfetch/ it used to read is gone.
-if [ ! -f "$HOME/.config/fastfetch/arch.png" ]; then
+#
+# Not with dots selected: copy.sh deploys fastfetch/ then, backing up what
+# differs and putting your copy back when its own copy fails - and this cp,
+# run after it, overwrote that with no backup. Without dots, only the files
+# that are missing (--update=none): a plain cp -r also replaced your own
+# config.jsonc, through a stow symlink too. Missing files, not a missing
+# directory: zsh.sh has already put pokefetch.jsonc there, and
+# pokefetch_perfect falls back to config-compact.jsonc and its arch.png.
+if [[ " $selected_options " != *" dots "* ]] && [ ! -f "$HOME/.config/fastfetch/arch.png" ]; then
     # mkdir first: with dots off, ~/.config need not exist yet, and
     # `cp -r dir ~/.config/` into a missing directory fails.
     mkdir -p "$HOME/.config"
-    cp -r dotfiles/config/fastfetch "$HOME/.config/"
+    cp -r --update=none dotfiles/config/fastfetch "$HOME/.config/"
 fi
 
 # No `clear` here, on purpose. It used to wipe the screen right before the
@@ -1539,7 +1549,8 @@ if pacman -Q mangowm &> /dev/null || pacman -Q mangowm-git &> /dev/null; then
         echo "${CAT} Fix what is listed above, then reboot with ${MAGENTA}systemctl reboot${RESET}."
         echo "${NOTE} Most package failures are AUR builds. Retry one with:"
         echo "        ${MAGENTA}yay -S <package>${RESET}"
-        echo "${NOTE} herdr, hunk, lazyvim, plymouth-theme-*, plymouth-hook, plymouth-splash, text-boot and hackbgrt are not packages - the list above says what to re-run or fix."
+        echo "${NOTE} herdr, herdr-config, hunk, lazyvim, plymouth-theme-*, plymouth-hook, plymouth-splash, text-boot, hackbgrt, rust-bar-build, mangowm-patched, rofi-patched and satty-patched are not packages - the list above says what to re-run or fix."
+        echo "${NOTE} mangowm, omawrite and omacut are built from pkgbuilds/, so not with yay -S either: the repos' mangowm cannot run this config, and the AUR has no omacut and only a stale omawrite. The list above says which script to re-run."
         echo "${NOTE} A failed component can be retried with its script, e.g. ${MAGENTA}install-scripts/dotfiles-main.sh${RESET}"
         echo "${NOTE} The full list is in ${MAGENTA}Install-Logs/00_CHECK-*_installed.log${RESET}"
         printf "\n%.0s" {1..2}

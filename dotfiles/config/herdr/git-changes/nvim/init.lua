@@ -252,7 +252,10 @@ end
 -- git status -> entries
 ----------------------------------------------------------------------------
 local function load_status()
-  local ok, out = git({ "status", "--porcelain=v1", "-z", "--untracked-files=all" })
+  -- --no-optional-locks: this runs every 1.5 s beside the agent, and status
+  -- holds index.lock to save its index refresh, which makes the agent's own
+  -- git add or commit fail meanwhile (git-status(1), BACKGROUND REFRESH)
+  local ok, out = git({ "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all" })
   if not ok then
     S.is_repo = false
     return out
@@ -556,8 +559,9 @@ local function open_diff(e)
   local abs = ROOT .. "/" .. e.path
   local short = e.orig and (e.orig .. " → " .. e.path) or e.path
 
-  -- left: the HEAD version
-  local left, left_title = {}, nil
+  -- left: the HEAD version. For a symlink in HEAD (mode 120000) git show gives
+  -- its target path
+  local left, left_title, head_link = {}, nil, false
   if e.kind == "unversioned" or e.kind == "added" or not S.head then
     left_title = " (did not exist in HEAD) "
   else
@@ -565,17 +569,33 @@ local function open_diff(e)
     if not ok then left_title = " (not in HEAD) "
     elseif binary(out) then left = { "Binary file" }
     else left = split_lines(out) end
+    -- (a deleted one keeps the plain deleted-file view)
+    if ok and e.kind ~= "deleted" then
+      local _, tree = git({ "--literal-pathspecs", "ls-tree", "--full-tree", "-z", "HEAD", "--", e.orig or e.path })
+      head_link = tree:match("^120000 ") ~= nil
+    end
   end
 
-  -- right: the working file (real, editable buffer), unless deleted
+  -- right: the working file (real, editable buffer), unless deleted. A symlink
+  -- shows its target path (what git stores), read-only: opened as a file, a
+  -- revert or an edit would be written through the link into the file it
+  -- points to, maybe outside the repo. A file that was a symlink in HEAD is
+  -- read-only too: a revert would write HEAD's target path into it as text
   local rb, real, right_lines = nil, false, nil
-  if e.kind == "deleted" or fn.filereadable(abs) == 0 then
+  local link = e.kind ~= "deleted" and vim.uv.fs_readlink(abs)
+  if link then
+    right_lines = { link }
+  elseif e.kind == "deleted" or fn.filereadable(abs) == 0 then
     right_lines = {}
   else
     local fh = io.open(abs, "rb")
     local head = fh and fh:read(8000) or ""
     if fh then fh:close() end
-    if binary(head) then right_lines = { "Binary file" } else real = true end
+    if binary(head) then right_lines = { "Binary file" }
+    elseif head_link then
+      right_lines = fn.readfile(abs)
+      if #right_lines == 0 then right_lines = { "" } end -- empty, not deleted
+    else real = true end
   end
 
   local lb = api.nvim_create_buf(false, true)
@@ -620,12 +640,12 @@ local function open_diff(e)
   local g = diff_geometry()
   local lw = api.nvim_open_win(lb, false, vim.tbl_extend("force", g.left, {
     border = "rounded", zindex = 60,
-    title = { { " HEAD ", "PcTitleNew" }, { (S.head and (S.head .. " · ") or "") .. short .. " ", "PcTitleOld" }, left_title and { left_title, "PcTitleOld" } or nil },
+    title = { { " HEAD ", "PcTitleNew" }, { (S.head and (S.head .. " · ") or "") .. short .. " ", "PcTitleOld" }, left_title and { left_title, "PcTitleOld" } or head_link and { " (symbolic link) ", "PcTitleOld" } or nil },
     title_pos = "left",
   }))
   local rw = api.nvim_open_win(rb, true, vim.tbl_extend("force", g.right, {
     border = "rounded", zindex = 60,
-    title = { { " Your version ", "PcTitleNew" }, { short .. " ", "PcTitleOld" }, right_empty and { " (deleted) ", "PcTitleOld" } or nil },
+    title = { { " Your version ", "PcTitleNew" }, { short .. " ", "PcTitleOld" }, right_empty and { " (deleted) ", "PcTitleOld" } or link and { " (symbolic link) ", "PcTitleOld" } or nil },
     title_pos = "left",
     footer = { { " " .. plural(count, "difference") .. " ", "PcTitleOld" } },
     footer_pos = "right",
@@ -658,7 +678,7 @@ local function open_diff(e)
     api.nvim_win_call(lw, function() vim.cmd("syncbind") end)
   end
 
-  S.diff = { entry = e, lb = lb, rb = rb, real = real, lw = lw, rw = rw, revertable = real and not one_sided }
+  S.diff = { entry = e, lb = lb, rb = rb, real = real, link = link or head_link, lw = lw, rw = rw, revertable = real and not one_sided }
   if S.diff.revertable then
     vim.wo[rw].signcolumn = "yes:1"
     update_hunks()
@@ -747,7 +767,8 @@ local function revert_hunk(line, side)
   local d = S.diff
   if not d then return end
   if not d.revertable then
-    return toast(d.real and "Nothing to revert here" or "New or deleted file - revert it with git", "warn")
+    return toast(d.real and "Nothing to revert here" or d.link and "Symbolic link - revert it with git"
+      or "New or deleted file - revert it with git", "warn")
   end
   update_hunks()
   local k = hunk_at(line, side)

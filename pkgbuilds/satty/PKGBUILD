@@ -3,29 +3,37 @@
 # with our patches, one per change. ScreenShot.sh opens every screenshot in
 # satty to draw on it.
 #
-# rotate.patch: two toolbar buttons (and Ctrl-R / Ctrl-Shift-R) turn the image a
-# quarter right or left. What is drawn so far is baked into the image and turns
-# with it; the view refits, the size label and a crop follow. Undo/redo bring
-# back the image and its drawings as they were.
+# satty 0.23.0 itself picks up, moves and resizes anything drawn (with the
+# pointer, or by pressing on it with any other tool), keeps it selected, and
+# Delete and the arrow keys act on it. The patches keep only what it lacks.
 #
-# drag-text.patch: with the pointer or the text tool, press on a text that is
-# already written and drag it to move it (outlined while held; one undo step
-# per move). Stock satty could only delete a written text.
+# rotate.patch: two toolbar buttons (and Ctrl-R / Ctrl-Shift-R, rotate-right and
+# rotate-left in [keybinds]) turn the image a quarter right or left. What is
+# drawn so far is baked into the image and turns with it (drawings past the
+# edge widen it, as a save without a crop does); the view refits, the size
+# label and a crop follow. Undo/redo bring back the image and its drawings as
+# they were. After a turn a clear-all numbers new markers on from those baked
+# in, which stay on screen (0.23.0 starts again at 1).
 #
-# move-any.patch: the pointer tool picks up anything drawn - arrows, lines,
-# rectangles, ellipses, markers, brush strokes, highlights, blurs - and drags
-# it the same way (on the stroke, or inside when filled). A blur re-blurs
-# what is under it after any move.
+# drag-text.patch: a click inside the text being typed stays with it (moves
+# its cursor), even over a filled shape that would be picked up instead.
+#
+# move-any.patch: what the pointer holds stays outlined, handles and all,
+# while it is dragged; 0.23.0 hides the outline until the release.
 #
 # edit-text.patch: a click (no drag) on a written text reopens it in the text
-# tool, its colour, size and size factor shown in the toolbars so they edit
-# it. Enter or a click elsewhere puts the edit in place of the original (one
-# undo step), Escape leaves it as it was, emptying it deletes it.
+# tool, its colour, size and size factor shown in the toolbars so they edit it
+# (0.23.0 needs a double-click, gives it the tool's style and makes it two undo
+# steps). Enter, Ctrl-Enter or a click elsewhere puts the edit in place of the
+# original (one undo step, none if unchanged), Escape leaves the original as it
+# was, emptying it deletes it; Shift-Enter is a new line. A new text keeps
+# 0.23.0's keys: Enter is a new line, Escape finishes it.
 #
-# select-delete-nudge.patch: the item last picked up with the pointer stays
-# selected (outlined) until a click on empty canvas. Delete removes just it
-# (one undo step; with none selected Delete still clears everything) and the
-# arrow keys move it 1 px, Shift+arrow 10 (a run of presses is one undo step).
+# select-delete-nudge.patch: with none selected Delete still clears everything,
+# Shift+arrow moves 10 px (0.23.0: text-move-length, 50), and a run of arrow
+# presses on one item is one undo step. A deleted numbered marker gives its
+# number back only if it was the last one handed out, so after a delete, its
+# undo or redo the next marker never repeats a number still on the canvas.
 #
 # measure-length.patch: an arrow or line shows a tag past its tip with its
 # length and horizontal/vertical extent in image pixels ("390 px  Δx 349
@@ -44,8 +52,8 @@
 # Maintainer: Carl Smedstad <carsme@archlinux.org>
 
 pkgname=satty
-pkgver=0.22.0
-pkgrel=7
+pkgver=0.23.0
+pkgrel=2
 pkgdesc="Modern screenshot annotation tool, inspired by Swappy and Flameshot (rotate, drag-text, move-any, edit-text, select-delete-nudge and measure-length patches)"
 arch=(x86_64)
 url="https://github.com/gabm/satty"
@@ -69,13 +77,13 @@ source=("${pkgname}-${pkgver}.tar.gz::https://github.com/gabm/satty/archive/refs
         'edit-text.patch'
         'select-delete-nudge.patch'
         'measure-length.patch')
-sha256sums=('eee18b5f9eabf164da69c7e6e916c98afb78dd296d83e28bb96d9f9636a5fe36'
-            '47c1a0e22c387ab3f3c4c1dc658fcbae910b9a43993494206c2a90647911f64d'
-            '10f9783e025f8e588e1530ad61ada93dd461a6c2c57ed469b6ee067ffb6c359e'
-            'b3acaa344e34c3140c7b5b2be506a5d99871be0566209a270664b95c17f9e3a2'
-            'd254a728ef4b448540818bfaac262fb2f53618ae06f98d0db41f41de0fb4cc0c'
-            '4ac8714b8d4f37013bbc841c9d179acf9c05559ece71499644a1a13e70dcd7bc'
-            '3ecc3b2a6a7221e3757f4e5a17527fbc50638fa1849177b629a2488c78af22b3')
+sha256sums=('33ab13767010663762165f0130df9f11edf133e28e49f13bd7bc45cb02516a79'
+            '493643ef3039e1da0a88aeb7eb953e07c3ac84b2f531e5b4b9039976f1630bb5'
+            '823c4e28048e84427e6b1ef1cd7e9962b171c68bdf5580805c3735119bc11987'
+            '83e8e048550bc82adca90dc38f23538bee9847736187fe76edacd03580e42253'
+            '340ddb68678bf78651931eacb1419a5d9052ac112f98c01eba33e46740c3dc5b'
+            'ca6aeb1740c66beba94209e58dc98896248d1070db272b3010a3888de4a72acb'
+            '4a69461d1382eb0fc42dc06ea77484caa77045c7b99cb751c2bd768711299805')
 
 _srcname="Satty-${pkgver}"
 

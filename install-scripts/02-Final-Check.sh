@@ -439,13 +439,16 @@ if selected herdr; then
         bash -c '"$HOME/.local/bin/herdr" plugin list --json 2>/dev/null | grep -q "\"plugin_id\":\"agent-awake\""'
     check_outcome "the herdr agent-labels plugin is not registered - the sidebar shows the agents' states in English (install-scripts/herdr.sh)" \
         bash -c '"$HOME/.local/bin/herdr" plugin list --json 2>/dev/null | grep -q "\"plugin_id\":\"agent-labels\""'
-    # Every [[keys.command]] entry names a helper script by absolute path, and a
-    # binding whose script did not ship does nothing and reports nothing - the
-    # same silent failure the __HOME__ check above exists to catch. Reading the
-    # bindings out of the installed config rather than listing the helpers here
-    # means a binding added later is covered without touching this file.
+    # Every [[keys.command]] entry that runs a command names a helper script by
+    # absolute path, and a binding whose script did not ship does nothing and
+    # reports nothing - the same silent failure the __HOME__ check above exists
+    # to catch. Reading the bindings out of the installed config rather than
+    # listing the helpers here means a binding added later is covered without
+    # touching this file. Only the types that run one (shell - the default -
+    # pane and popup): a plugin_action's command is an action id such as
+    # git-changes.open, and every install reported it as a missing script.
     check_outcome "a herdr keybinding points at a helper script that is not installed or not executable (dotfiles/.local/bin, dotfiles/copy.sh)" \
-        python3 -c 'import tomllib, os, shlex, sys; cfg = os.path.expanduser("~/.config/herdr/config.toml"); d = tomllib.load(open(cfg, "rb")); cmds = d.get("keys", {}).get("command", []); missing = [c["command"] for c in cmds if not os.access(shlex.split(c["command"])[0], os.X_OK)]; print("\n".join(missing)); sys.exit(1 if missing else 0)'
+        python3 -c 'import tomllib, os, shlex, sys; cfg = os.path.expanduser("~/.config/herdr/config.toml"); d = tomllib.load(open(cfg, "rb")); cmds = [c for c in d.get("keys", {}).get("command", []) if c.get("type", "shell") in ("shell", "pane", "popup")]; missing = [c["command"] for c in cmds if not os.access(shlex.split(c["command"])[0], os.X_OK)]; print("\n".join(missing)); sys.exit(1 if missing else 0)'
 fi
 
 if selected neovim; then
@@ -557,7 +560,10 @@ if [ ${#missing[@]} -ne 0 ]; then
     echo "${WARN} The following packages are NOT installed and will be logged:"
     for pkg in "${missing[@]}"; do
         # These are recorded by their scripts, not by pacman, so yay -S
-        # cannot fix them - say what does instead.
+        # cannot fix them - say what does instead. mangowm, omawrite and
+        # omacut are real names, but yay -S gets the wrong build: the repos'
+        # stock mangowm, which cannot run this config, or the AUR's stale
+        # omawrite (omacut is not in the AUR at all).
         case "$pkg" in
             herdr | hunk)     _hint=" (not a package - re-run install-scripts/$pkg.sh)" ;;
             herdr-config)     _hint=" (not a package - herdr rejects ~/.config/herdr/config.toml and runs on its defaults; see: ~/.local/bin/herdr config check)" ;;
@@ -568,6 +574,11 @@ if [ ${#missing[@]} -ne 0 ]; then
             plymouth-splash)  _hint=" (not a package - 'splash' could not be put on the kernel command line; the plymouth log in Install-Logs/ says where to add it, then re-run install-scripts/plymouth.sh)" ;;
             plymouth-hook)    _hint=" (not a package - the plymouth hook could not go into every mkinitcpio config; the plymouth log in Install-Logs/ says which, then re-run install-scripts/plymouth.sh)" ;;
             rust-bar-build)   _hint=" (not a package - the bar could not be built from rust-bar/, so an older rust-bar, if one is installed, is what runs; the rust-bar log in Install-Logs/ says why, then re-run install-scripts/rust-bar.sh)" ;;
+            mangowm-patched)  _hint=" (not a package - the patched mango from pkgbuilds/mangowm did not build or install, and a stock mangowm from the repos cannot run this config, so not yay -S mangowm; the mango-patched log in Install-Logs/ says why, then re-run install-scripts/mango-patched.sh)" ;;
+            mangowm)          _hint=" (the patched one, not the repos' - a stock mangowm cannot run this config; re-run install-scripts/mango-patched.sh)" ;;
+            omawrite* | omacut*) _hint=" (built from pkgbuilds/, not the AUR - omacut is not in it and its omawrite is a stale build; the omarchy-apps log in Install-Logs/ says why, then re-run install-scripts/omarchy-apps.sh)" ;;
+            rofi-patched)     _hint=" (not a package - the repos' rofi is newer than the patched build in pkgbuilds/rofi, so the stock one was kept and the patches are missing until pkgbuilds/rofi is rebased onto it; then re-run install-scripts/rofi-ondemand.sh)" ;;
+            satty-patched)    _hint=" (not a package - the repos' satty is newer than the patched build in pkgbuilds/satty, so the stock one was kept and the patches are missing until pkgbuilds/satty is rebased onto it; then re-run install-scripts/satty-patched.sh)" ;;
             *)                _hint="" ;;
         esac
         echo "${WARNING}$pkg${RESET}$_hint"

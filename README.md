@@ -451,11 +451,15 @@ first prompt.
 - rust-bar (the bar, written in Rust)
 - foot (terminal)
 - rofi (launcher) - built from `pkgbuilds/rofi` by `install-scripts/rofi-ondemand.sh`:
-  Arch's rofi 2.0 plus five small patches - on-demand keyboard focus for the launcher
+  Arch's rofi 2.1.2 plus six small patches - on-demand keyboard focus for the launcher
   (a click on a window beside it takes the keyboard while it stays open), the row
-  counter, the cursor blink, `keep-list` for the ФАЙЛЫ tab's preview, and an escaped
-  `{entry}` for its preview hook (stock rofi breaks on a file name with an odd `"`). If the build fails, the repo's stock rofi stays and
-  the menus still work, only without those extras
+  counter, the cursor blink, `keep-list` for the ФАЙЛЫ tab's preview, an escaped
+  `{entry}` for its preview hook (stock rofi breaks on a file name with an odd `"`),
+  and an error that closes rofi instead of turning the menu into an error box that
+  waits for a key (Enter on a typed `\` that matches no app). If the build fails,
+  the repo's stock rofi stays and the menus still work, only without those extras.
+  A stock rofi newer than the vendored one is kept too, and the final check reports
+  it as `rofi-patched` until `pkgbuilds/rofi` is rebased onto it
 - «ПУСК · ПУЛЬТ» power menu (in the bar, CTRL + ALT + P, or CTRL + ALT +
   Delete to open it on ВЫХОД); logout, reboot and
   power-off end with a CRT power-off - the picture folds into a line, then a dot
@@ -492,11 +496,18 @@ first prompt.
 - btop, cava, fastfetch
 - mpv, pavucontrol
 - satty (screenshot annotation editor) - built from `pkgbuilds/satty` by
-  `install-scripts/satty-patched.sh`: Arch's satty plus rotate left/right buttons
-  (Ctrl-Shift-R / Ctrl-R) that turn the image and what is drawn on it, and anything
-  drawn (text, arrows, shapes...) can be dragged to a new place with the pointer;
-  a click on a written text reopens it to edit its words, colour and size. If the build
-  fails, the repo's stock satty stays
+  `install-scripts/satty-patched.sh`: Arch's satty 0.23.0 plus patches for what it
+  lacks, among them rotate left/right buttons (Ctrl-Shift-R / Ctrl-R) that turn the
+  image and what is drawn on it (the image grows to keep a drawing that reaches past
+  its edge), and a click on a written text that reopens it to edit its words, colour
+  and size (Enter or a click elsewhere keeps the edit, Escape leaves the text as it
+  was). Anything drawn (text, arrows, shapes...) can be dragged to a new place with
+  the pointer; since 0.23.0 satty does that itself, and pressing on a drawing with
+  any other tool picks it up too (Ctrl+click draws over it instead). Also new in
+  0.23.0: in a new text Enter is a new line, and Escape or Ctrl+Enter finishes it.
+  If the build fails, the repo's stock satty stays; a stock satty newer than the
+  vendored one is kept too, and the final check reports it as `satty-patched` until
+  `pkgbuilds/satty` is rebased onto it
 - Handy (offline speech-to-text — Parakeet V3, auto-detects 25 languages)
 - Herdr (terminal workspace manager for AI coding agents — a static binary from
   herdr.dev, not a repo or AUR package, see [Herdr](#herdr-terminal-workspace-manager))
@@ -934,10 +945,11 @@ The same install is meant to work on both, so anything tied to laptop hardware
 is decided by whether the hardware is there — never by a question or a flag you
 have to remember to flip when you move the preset to another machine.
 
-- **Battery widget** — hidden when there is no `/sys/class/power_supply/BAT*`.
+- **Battery widget** — hidden when the kernel reports no system battery (no
+  `/sys/class/power_supply` entry of type `Battery` and scope `System`).
   It used to sit in the bar reading `0%` with an empty dropdown. The reading is
-  a singleton, so hiding it really does stop the work: one `udevadm monitor` for
-  the whole shell, and none at all on a desktop.
+  a singleton, so hiding it really does stop the work: one uevent socket and a
+  minute timer for the whole bar, and none at all on a desktop.
 - **Charge limit picker** — shown only where the kernel exposes
   `charge_control_end_threshold` *and* the root helper is installed. See
   [Battery charge limit](#battery-charge-limit).
@@ -1564,7 +1576,8 @@ These are machine-specific, so a fresh install starts without them:
   first login and overwrites all of them from your actual wallpaper.
 
   Re-running the installer keeps the palette you are already using: `copy.sh`
-  recovers these files from the backup it just made and only falls back to
+  recovers these files from the backup it just made (the bar's never leaves
+  `~/.config/rust-bar`) and only falls back to
   `defaults/` when there is nothing to recover. That matters because
   `initial-boot.sh` is guarded by `.initial_startup_done` and will not run a
   second time — without the recovery the desktop would sit on the snapshot
@@ -2470,12 +2483,12 @@ names are printed above that line and saved to
 `Install-Logs/00_CHECK-*_installed.log`.
 
 Four things feed that list. `02-Final-Check.sh` verifies a hardcoded set of
-fifteen essential packages, which catches a package that was never even
+sixteen essential packages, which catches a package that was never even
 attempted because its script was skipped or died early. Everything else on the
 package side comes from `Install-Logs/.failed-packages`, which
 `record_package_failure()` in `Global_functions.sh` appends to whenever any
 `install_*` function's post-install verification fails — so the check covers
-every package the install actually tried, not just the fifteen. Anything that
+every package the install actually tried, not just the sixteen. Anything that
 failed but was later pulled in as a dependency of something else is re-verified
 and dropped from the list, so what you see is genuinely still absent.
 
@@ -2509,6 +2522,13 @@ read the real error:
 yay -S wallust       # replace with whatever was listed
 ```
 
+A name with a hint in brackets after it is not one for yay, though: follow the
+hint, which for most of them names the script in `install-scripts/` to re-run.
+`herdr`, `rust-bar-build`, `mangowm-patched`, `rofi-patched`, `satty-patched` and
+the like are not packages at all, and `mangowm`, `omawrite` and `omacut` are built
+from `pkgbuilds/` - `yay -S` would install the repos' stock mangowm, which cannot
+run this config, or the AUR's stale omawrite (the AUR has no omacut).
+
 Then reboot yourself:
 
 ```bash
@@ -2523,10 +2543,14 @@ active wallpaper (a video one too), the first-boot marker, your monitor layout
 herdr's saved session, your rofi theme (not a previous
 default, `style-4.rasi` or `soviet-tui.rasi`: an install from before the teletype theme moves
 to it), RofiBeats stations,
-sidebar bookmarks, and files of your own in `environment.d`,
+sidebar bookmarks, the Qt font sizes `DisplayDensity.sh` sets for your screen and
+its notification drop-in in `dunst/dunstrc.d/` (written again at the next login if
+`dunst/` itself is reset), and files of your own in `environment.d`,
 `fontconfig`, `Kvantum` and `MangoHud`. Everything else under a copied
 `~/.config` directory is reset to the repo version — edits you made there
 (`mango/keybinds.conf`, say) are in the `<dir>.backup-<stamp>` copy next to it.
+`~/.config/rust-bar` is reset in place rather than moved aside, because the
+running bar watches it for the palette wallust writes there.
 A machine set up by this repo's older Hyprland version is not migrated: a
 re-run removes Hyprland, and its `hypr/` is backed up and replaced like any
 other directory - pick the wallpaper again with SUPER+W afterwards.
@@ -2548,10 +2572,11 @@ and version against `install-scripts/checksum-skip.conf`:
 | yes, that version | rebuilt once with `--skipchecksums`, loudly, and the run continues unattended |
 | no, or another version | left alone; the final check names it and prints the exact command |
 
-`wallust 3.5.2-1` is listed, so the case that actually recurs no longer
-interrupts an unattended install. An entry covers only the version that was
-checked: when the AUR moves wallust on and its checksum fails again, the run
-stops on it until the new source has been checked and the line updated.
+The list is empty now. `wallust 3.5.2-1` was on it until the AUR fixed the
+checksum in 3.5.2-2 (2026-10-13); an entry covers only the version that was
+checked, so that line no longer did anything and was removed. If Codeberg
+regenerates wallust's tarball again, the run stops on it until the new source
+has been checked and a line for that version added.
 
 Two details make that reliable. The AUR helper runs under `LC_ALL=C.UTF-8`,
 because makepkg translates that message and on a non-English system the

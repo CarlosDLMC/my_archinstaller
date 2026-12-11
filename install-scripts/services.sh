@@ -586,9 +586,14 @@ else
     else
       echo "${OK} /etc/resolv.conf already points at the resolved stub." | tee -a "$LOG"
     fi
-    # NM picks resolved up on its own when the service is active; a restart
-    # makes it re-evaluate now instead of on the next connection change.
-    sudo systemctl try-restart NetworkManager.service 2>&1 | tee -a "$LOG"
+    # NM picks resolved up on its own when the service is active; a reload
+    # makes it re-read how /etc/resolv.conf is set up now instead of at the
+    # next boot. A reload, not a restart: a restart can drop the network for a
+    # moment (the Wi-Fi reconnects), and with it an install run over SSH; a
+    # reload leaves NM's connections alone.
+    if systemctl is-active --quiet NetworkManager.service; then
+      sudo systemctl reload NetworkManager.service 2>&1 | tee -a "$LOG"
+    fi
   else
     echo "${WARN} systemd-resolved failed to start. DNS may not work with systemd-resolvconf installed." | tee -a "$LOG"
   fi

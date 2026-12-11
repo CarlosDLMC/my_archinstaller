@@ -1,45 +1,45 @@
-From 428f962d0262fb7debc2bdc4a6daa6a92695ab9e Mon Sep 17 00:00:00 2001
+From fd96ad198c704426d42dc0a8af3f93f1081f087d Mon Sep 17 00:00:00 2001
 From: CarlosDLMC <delamorenacoco.carlos@gmail.com>
-Date: Sun, 15 Nov 2026 21:50:23 +0100
+Date: Fri, 11 Dec 2026 13:43:40 +0100
 Subject: [PATCH] feat: label an arrow's or line's length on screen
 
+A tag past the tip of the arrow or line being drawn, moved or selected:
+its length and its horizontal and vertical extent, in image pixels. It
+is only shown on screen, never saved. (satty 0.23.0 also shows the
+length and angle in the bottom toolbar while drawing.)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/femtovg_area/imp.rs | 80 +++++++++++++++++++++++++++++++++++++++++
+ src/femtovg_area/imp.rs | 73 +++++++++++++++++++++++++++++++++++++++++
  src/tools/arrow.rs      |  4 +++
  src/tools/line.rs       |  4 +++
  src/tools/mod.rs        |  5 +++
- 4 files changed, 93 insertions(+)
+ src/tools/pointer.rs    |  8 +++++
+ 5 files changed, 94 insertions(+)
 
 diff --git a/src/femtovg_area/imp.rs b/src/femtovg_area/imp.rs
-index 305023a..6692ad0 100644
+index dbc5f32..3ffdb38 100644
 --- a/src/femtovg_area/imp.rs
 +++ b/src/femtovg_area/imp.rs
-@@ -912,6 +912,24 @@ impl FemtoVgAreaMut {
-             canvas.stroke_path(&path, &paint);
+@@ -1226,6 +1226,17 @@ impl FemtoVgAreaMut {
+             d.draw(canvas, font, bounds)?;
          }
  
-+        // label the length of the arrow or line being drawn, dragged or
-+        // picked (on screen only)
-+        if render_crop {
-+            let tool_measure = self
-+                .active_tool
-+                .borrow()
-+                .get_drawable()
-+                .and_then(|d| d.measure());
-+            let picked_measure = self
-+                .grabbed
-+                .or(self.selected)
-+                .and_then(|i| self.drawables.get(i))
-+                .and_then(|d| d.measure());
-+            for (start, end) in tool_measure.into_iter().chain(picked_measure) {
-+                draw_length_label(canvas, font, start, end, bounds)?;
-+            }
++        // label the length of the arrow or line being drawn, moved or
++        // selected
++        if let Some((start, end)) = self
++            .active_tool
++            .borrow()
++            .get_drawable()
++            .and_then(|d| d.measure())
++        {
++            draw_length_label(canvas, font, start, end, bounds)?;
 +        }
 +
-         // render crop tool
-         if render_crop && let Some(c) = self.crop_tool.borrow().get_crop() {
-             c.draw(canvas, font, bounds)?;
-@@ -1199,3 +1217,65 @@ impl FemtoVgAreaMut {
+         canvas.flush();
+         Ok(())
+     }
+@@ -1464,3 +1475,65 @@ impl FemtoVgAreaMut {
          self.is_drag = is_drag;
      }
  }
@@ -106,51 +106,91 @@ index 305023a..6692ad0 100644
 +    Ok(())
 +}
 diff --git a/src/tools/arrow.rs b/src/tools/arrow.rs
-index 5a4fa00..3efd2a7 100644
+index a9bd6f6..74bfbd5 100644
 --- a/src/tools/arrow.rs
 +++ b/src/tools/arrow.rs
-@@ -170,6 +170,10 @@ impl Drawable for Arrow {
-         crate::math::bounds_of(&[self.start, self.end?], self.grab_reach())
+@@ -161,6 +161,10 @@ impl Drawable for Arrow {
+         super::SelectionType::Line
      }
  
 +    fn measure(&self) -> Option<(Vec2D, Vec2D)> {
-+        Some((self.start, self.end?))
++        Some((self.start, self.end))
 +    }
 +
-     fn draw(
-         &self,
-         canvas: &mut femtovg::Canvas<femtovg::renderer::OpenGl>,
+     fn hit_test(&self, pos: Vec2D, tolerance: f32) -> bool {
+         let line_width = self.style.line_width();
+         pos.distance_to_segment(self.start, self.end) <= tolerance + line_width / 2.0
 diff --git a/src/tools/line.rs b/src/tools/line.rs
-index c8301f9..b128ac5 100644
+index 9a01334..9dbf29a 100644
 --- a/src/tools/line.rs
 +++ b/src/tools/line.rs
-@@ -55,6 +55,10 @@ impl Drawable for Line {
-         crate::math::bounds_of(&[self.start, self.start + d], w)
+@@ -43,6 +43,10 @@ impl Drawable for Line {
+         super::SelectionType::Line
      }
  
 +    fn measure(&self) -> Option<(Vec2D, Vec2D)> {
-+        Some((self.start, self.start + self.direction?))
++        Some((self.start, self.end))
 +    }
 +
-     fn draw(
-         &self,
-         canvas: &mut femtovg::Canvas<femtovg::renderer::OpenGl>,
+     fn hit_test(&self, pos: Vec2D, tolerance: f32) -> bool {
+         let line_width = self.style.line_width();
+         pos.distance_to_segment(self.start, self.end) <= tolerance + line_width / 2.0
 diff --git a/src/tools/mod.rs b/src/tools/mod.rs
-index 1e96b26..ebb354b 100644
+index e1e327c..16e3885 100644
 --- a/src/tools/mod.rs
 +++ b/src/tools/mod.rs
-@@ -181,6 +181,11 @@ pub trait Drawable: DrawableClone + Debug {
-     fn bounds(&self) -> Option<(Vec2D, Vec2D)> {
-         None
+@@ -302,6 +302,11 @@ pub trait Drawable: DrawableClone + Debug + AsAny {
+     fn get_selection_type(&self) -> SelectionType {
+         SelectionType::Rectangle
      }
-+    // (start, end) of a straight drawing (arrow, line), labelled with its
-+    // length on screen
++    /// (start, end) of a straight drawing (arrow, line), labelled with its
++    /// length on screen.
 +    fn measure(&self) -> Option<(Vec2D, Vec2D)> {
 +        None
 +    }
-     // the text tool picks up texts only
-     fn is_text(&self) -> bool {
+     fn hit_test(&self, pos: Vec2D, tolerance: f32) -> bool {
+         let _ = (pos, tolerance);
          false
+diff --git a/src/tools/pointer.rs b/src/tools/pointer.rs
+index ff35d75..bf5bd5b 100644
+--- a/src/tools/pointer.rs
++++ b/src/tools/pointer.rs
+@@ -415,6 +415,8 @@ struct SelectionOverlay {
+     br: Vec2D,
+     scale: Cell<f32>,
+     centered: bool,
++    // of the selected drawable, for its length label
++    measure: Option<(Vec2D, Vec2D)>,
+ }
+ 
+ impl Drawable for SelectionOverlay {
+@@ -422,6 +424,10 @@ impl Drawable for SelectionOverlay {
+         RenderingMode::SelectionOverlay
+     }
+ 
++    fn measure(&self) -> Option<(Vec2D, Vec2D)> {
++        self.measure
++    }
++
+     fn draw(
+         &self,
+         canvas: &mut femtovg::Canvas<femtovg::renderer::OpenGl>,
+@@ -754,6 +760,7 @@ impl PointerTool {
+             selection_overlay.br = br;
+             selection_overlay.selection_type = selection_type;
+             selection_overlay.centered = self.centered;
++            selection_overlay.measure = drawable.measure();
+         } else {
+             self.selection_overlay = Some(SelectionOverlay {
+                 tl,
+@@ -762,6 +769,7 @@ impl PointerTool {
+                 // is updated in draw() to maintain constant on-screen size regardless of zoom level
+                 scale: Cell::new(1.0),
+                 centered: self.centered,
++                measure: drawable.measure(),
+             });
+         }
+     }
 -- 
 2.56.1
 

@@ -3,13 +3,16 @@
 #
 # ScreenShot.sh opens every screenshot in satty to draw on it. The vendored
 # PKGBUILD is Arch's satty plus one patch per change: rotate.patch adds rotate
-# left/right buttons (Ctrl-Shift-R / Ctrl-R), drag-text.patch lets a written
-# text be dragged to a new place, move-any.patch lets the pointer tool drag
-# anything drawn, edit-text.patch reopens a clicked text for editing, select-delete-nudge.patch makes Delete remove just the picked item and the arrows move it, measure-length.patch labels an arrow's or line's length in pixels. See pkgbuilds/satty/PKGBUILD.
+# left/right buttons (Ctrl-Shift-R / Ctrl-R), drag-text.patch keeps the clicks
+# inside the text being typed with it, move-any.patch outlines what the pointer
+# drags, edit-text.patch reopens a clicked text for editing, select-delete-nudge.patch makes Delete with nothing picked clear everything and a run of arrow presses one undo step, measure-length.patch labels an arrow's or line's length in pixels. See pkgbuilds/satty/PKGBUILD.
 #
 # Runs after 01-desktop-pkgs.sh, which installs the stock satty. If this build
 # fails, that stock satty stays and screenshots work without the patches, so a
 # failure is a warning here, not a failed package for the final check.
+# A stock satty newer than the vendored one is kept too, never downgraded, but
+# that one goes to the final check as satty-patched: until pkgbuilds/satty is
+# rebased onto it, every fresh install ends up without the patches.
 #
 # Once the patched satty is installed, satty goes into IgnorePkg: a newer stock
 # satty from the repos would replace it on the next -Syu and lose the patches.
@@ -51,21 +54,35 @@ pin_ignorepkg() {
   fi
 }
 
+# The patched build is told apart by its Description, where pkgdesc lists the
+# patches - not by its version alone, which a stock satty can share.
+# LC_ALL=C: pacman translates the field names. COLUMNS empty: pacman wraps the
+# long Description at $COLUMNS even into a pipe, and the wrap can split the
+# line before select-delete-nudge.
+is_patched() {
+  COLUMNS= LC_ALL=C pacman -Qi "$PKG" 2>/dev/null | grep -q '^Description .*select-delete-nudge'
+}
+
 # The version the vendored PKGBUILD builds, read in a subshell so its variables
 # and functions stay out of this script.
 WANT=$( set +e; source "$SRC/PKGBUILD" >/dev/null 2>&1; echo "${pkgver}-${pkgrel}" )
 HAVE=$(pacman -Q "$PKG" 2>/dev/null | awk '{print $2}')
-# Not just "equal": a newer satty from the repos is kept rather than downgraded
-# to the vendored copy - it has no patches until they are rebuilt for that
-# version.
 if [ -n "$HAVE" ] && [ "$(vercmp "$HAVE" "$WANT")" -ge 0 ]; then
-  if [ "$HAVE" = "$WANT" ]; then
+  if is_patched; then
     echo "${INFO} The patched ${MAGENTA}satty${RESET} $HAVE is already installed. Skipping..." | tee -a "$LOG"
     pin_ignorepkg
-  else
-    echo "${NOTE} ${MAGENTA}satty${RESET} $HAVE is newer than the vendored $WANT - keeping it (no rotate buttons, dragging or text editing until pkgbuilds/satty is updated)." | tee -a "$LOG"
+    clear_package_failure "satty-patched"
+    exit 0
   fi
-  exit 0
+  # Not just "equal": a newer satty from the repos is kept rather than
+  # downgraded to the vendored copy - it has no patches until they are rebased
+  # onto that version. A stock satty of the very version the PKGBUILD builds
+  # is replaced below.
+  if [ "$HAVE" != "$WANT" ]; then
+    echo "${NOTE} ${MAGENTA}satty${RESET} $HAVE is newer than the vendored $WANT - keeping it (no rotate buttons, one-click text editing or length labels until pkgbuilds/satty is updated)." | tee -a "$LOG"
+    record_package_failure "satty-patched"
+    exit 0
+  fi
 fi
 
 printf "\n%s - Building ${SKY_BLUE}satty $WANT${RESET} (patched) from the vendored PKGBUILD .... \n" "${NOTE}"
@@ -101,9 +118,10 @@ fi
 mv "$TMPD"/*.log "$PARENT_DIR/Install-Logs/" 2>/dev/null || true
 rm -rf "$TMPD"
 
-if [ "$(pacman -Q "$PKG" 2>/dev/null | awk '{print $2}')" = "$WANT" ]; then
+if [ "$(pacman -Q "$PKG" 2>/dev/null | awk '{print $2}')" = "$WANT" ] && is_patched; then
   echo "${OK} The patched ${YELLOW}satty${RESET} $WANT is installed." | tee -a "$LOG"
   pin_ignorepkg
+  clear_package_failure "satty-patched"
 else
   echo "${WARN} The patched satty did not install - keeping the stock one. See $LOG." | tee -a "$LOG"
 fi

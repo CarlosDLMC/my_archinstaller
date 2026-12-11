@@ -611,12 +611,19 @@ fi
 # typing the password. Without it the prompt stays on the firmware framebuffer
 # and the driver loads from the root filesystem after the unlock; the blackout
 # moves to among the [ OK ] lines. Only the splash needed the early driver.
-# A drop-in, like plymouth.sh's, so deleting it puts the hook back.
+# A drop-in, like plymouth.sh's, so deleting it puts the hook back. Like
+# plymouth.sh's it starts with an empty line: mkinitcpio joins its config files
+# with a plain `cat`, so a file before it that ends without a newline would run
+# its last line into the drop-in's first one, and the whole config - every
+# mkinitcpio run from then on, kernel updates included - would stop parsing.
 TB_DROPIN=/etc/mkinitcpio.conf.d/zz-my_archinstaller-text-boot.conf
-TB_DROPIN_BODY='# my_archinstaller text_boot (install-scripts/text-boot.sh): no `kms` hook, so
+TB_DROPIN_BODY='
+# my_archinstaller text_boot (install-scripts/text-boot.sh): no `kms` hook, so
 # the GPU driver loads after the disk is unlocked and its few seconds of black
 # screen do not interrupt the LUKS password prompt. Delete this file and rebuild
-# the initramfs to put it back.
+# the initramfs to put it back. The empty first line is on purpose: mkinitcpio
+# joins its config files with cat, and a file before this one that ends without
+# a newline would otherwise run into it.
 _tb_hooks=()
 for _tb_h in "${HOOKS[@]}"; do [ "$_tb_h" = kms ] || _tb_hooks+=("$_tb_h"); done
 HOOKS=("${_tb_hooks[@]}")
