@@ -13,7 +13,7 @@ WG_DIR="/etc/wireguard"
 
 FW_MARK='FwMark = 51820'
 POST_UP='PostUp = iptables -I OUTPUT ! -o %i -m mark ! --mark 51820 -m addrtype ! --dst-type LOCAL -m comment --comment "wireguard-killswitch" -j REJECT'
-POST_DOWN='PostDown = iptables -D OUTPUT ! -o %i -m mark ! --mark 51820 -m addrtype ! --dst-type LOCAL -m comment --comment "wireguard-killswitch" -j REJECT'
+POST_DOWN='PostDown = iptables -D OUTPUT ! -o %i -m mark ! --mark 51820 -m addrtype ! --dst-type LOCAL -m comment --comment "wireguard-killswitch" -j REJECT 2>/dev/null || true'
 # Routed traffic - Docker containers, VMs - goes through FORWARD, not OUTPUT.
 # While the tunnel is up the policy routing sends it into the tunnel; once the
 # interface is gone without its PostDown (the state vpn-recover exists for) it
@@ -21,8 +21,15 @@ POST_DOWN='PostDown = iptables -D OUTPUT ! -o %i -m mark ! --mark 51820 -m addrt
 # itself was blocked. The same rule for it, through a chain that lets private
 # and link-local destinations by, so container-to-container and LAN traffic
 # keeps working. IPv4 only, like the rule above.
-POST_UP_FWD='PostUp = iptables -N wireguard-killswitch-fwd 2>/dev/null; iptables -F wireguard-killswitch-fwd; for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 224.0.0.0/4; do iptables -A wireguard-killswitch-fwd -d $net -j RETURN; done; iptables -A wireguard-killswitch-fwd -j REJECT; iptables -I FORWARD ! -o %i -m comment --comment "wireguard-killswitch" -j wireguard-killswitch-fwd'
-POST_DOWN_FWD='PostDown = iptables -D FORWARD ! -o %i -m comment --comment "wireguard-killswitch" -j wireguard-killswitch-fwd 2>/dev/null; iptables -F wireguard-killswitch-fwd 2>/dev/null; iptables -X wireguard-killswitch-fwd 2>/dev/null; true'
+#
+# wg-quick runs these under `set -e`: any command that fails and is not caught
+# ends the hook, and the whole `wg-quick up` with it - after the OUTPUT rule
+# above has gone in, so nothing gets out and there is no tunnel. A chain left
+# over from an earlier tunnel did that (`iptables -N` fails when it exists),
+# and one was left over whenever a rule PostDown takes out was already gone
+# (`iptables -F` by hand). So what may fail harmlessly says `|| true`.
+POST_UP_FWD='PostUp = iptables -N wireguard-killswitch-fwd 2>/dev/null || true; iptables -F wireguard-killswitch-fwd; for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 224.0.0.0/4; do iptables -A wireguard-killswitch-fwd -d $net -j RETURN; done; iptables -A wireguard-killswitch-fwd -j REJECT; iptables -I FORWARD ! -o %i -m comment --comment "wireguard-killswitch" -j wireguard-killswitch-fwd'
+POST_DOWN_FWD='PostDown = iptables -D FORWARD ! -o %i -m comment --comment "wireguard-killswitch" -j wireguard-killswitch-fwd 2>/dev/null || true; iptables -F wireguard-killswitch-fwd 2>/dev/null || true; iptables -X wireguard-killswitch-fwd 2>/dev/null || true'
 
 # Root: /etc/wireguard is root-only. Run as yourself the glob matched nothing,
 # and it still printed "Done. All WireGuard configs now use ... the killswitch".

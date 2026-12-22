@@ -83,22 +83,32 @@ for iface in $(wg show interfaces 2>/dev/null); do
 done
 
 # 2. Every killswitch rule still left, whichever config put it there: those of
-# a tunnel that died without its PostDown.
-mapfile -t stale < <(iptables -S OUTPUT 2>/dev/null | grep -- "--comment $TAG")
-mapfile -t stale_fwd < <(iptables -S FORWARD 2>/dev/null | grep -- "--comment $TAG")
-if [[ $(( ${#stale[@]} + ${#stale_fwd[@]} )) -gt 0 ]]; then
-    echo "Removing $(( ${#stale[@]} + ${#stale_fwd[@]} )) stale killswitch rule(s)..."
+# a tunnel that died without its PostDown. The FORWARD chain goes whether or not
+# a rule was left: on its own (the rules flushed by hand) it is no rule to
+# count, and a config with the older hook cannot come up while it exists.
+clear_killswitch() {
+    local chain n
     # By line number, highest first, so the numbers below stay valid.
     for chain in OUTPUT FORWARD; do
         for n in $(iptables -L "$chain" -n --line-numbers 2>/dev/null | awk -v tag="$TAG" '$0 ~ tag { print $1 }' | sort -rn); do
             iptables -D "$chain" "$n"
         done
     done
-    iptables -F "$FWD_CHAIN" 2>/dev/null
-    iptables -X "$FWD_CHAIN" 2>/dev/null
+    if iptables -S "$FWD_CHAIN" >/dev/null 2>&1; then
+        iptables -F "$FWD_CHAIN"
+        iptables -X "$FWD_CHAIN"
+    fi
+}
+mapfile -t stale < <(iptables -S OUTPUT 2>/dev/null | grep -- "--comment $TAG")
+mapfile -t stale_fwd < <(iptables -S FORWARD 2>/dev/null | grep -- "--comment $TAG")
+if [[ $(( ${#stale[@]} + ${#stale_fwd[@]} )) -gt 0 ]]; then
+    echo "Removing $(( ${#stale[@]} + ${#stale_fwd[@]} )) stale killswitch rule(s)..."
+elif iptables -S "$FWD_CHAIN" >/dev/null 2>&1; then
+    echo "Removing a leftover killswitch chain..."
 else
     echo "No stale killswitch rules."
 fi
+clear_killswitch
 
 if [[ "$off" == true ]]; then
     echo
@@ -112,6 +122,9 @@ echo
 if ! wg-quick up "$vpn"; then
     echo
     echo "WireGuard failed to start."
+    # What the failed start left: wg-quick takes the interface back out, not the
+    # rules its PostUp had already added.
+    clear_killswitch
     if [[ $(( ${#in_force[@]} + ${#in_force_fwd[@]} )) -gt 0 ]]; then
         # Fail closed, as the killswitch that was in force would have. Last
         # first, each to the top, so they come back in their old order (the
