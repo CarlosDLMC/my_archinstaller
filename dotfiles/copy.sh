@@ -17,6 +17,44 @@ printf "\n${NOTE} Copying customized dotfiles to your home directory...\n\n"
 # One stamp for the whole run, so a single invocation's backups group together.
 BACKUP_STAMP="$(date +%Y%m%d-%H%M%S)"
 
+# What could not be copied. The run carries on with the rest, then exits 1 and
+# leaves Install-Logs/.dots-failed for 02-Final-Check.sh - it used to `exit 1` on
+# the spot, which skipped every later step, and install.sh ignores
+# dotfiles-main.sh's status, so the final check then passed anyway. Up here
+# because every section below adds to it: set further down, it wiped what the
+# shell files and scripts had put in.
+copy_failed=()
+DOTS_FAILED="$SCRIPT_DIR/../Install-Logs/.dots-failed"
+
+# Put one file from the repo in place of <dst>. With a 4th argument, what is
+# there is set aside first as <dst>.backup-<stamp> - and if that fails (a full
+# disk), it is left alone and counted as not copied, as the directories below
+# are: the copy used to go ahead and take the only version with it. A copy that
+# breaks off half-way gets the old content back.
+deploy_file() { # src dst name [backup]
+    local _bak=""
+    if [ -n "${4:-}" ] && [ -f "$2" ]; then
+        _bak="$2.backup-$BACKUP_STAMP"
+        if ! cp -p "$2" "$_bak"; then
+            rm -f "$_bak"
+            echo "  ${ERROR} Could not back up existing $3 - skipping it rather than overwriting it"
+            copy_failed+=("$3")
+            return 1
+        fi
+        echo "  ${NOTE} Backed up existing $3 to $(basename "$_bak")"
+    fi
+    if mkdir -p "$(dirname "$2")" && cp "$1" "$2"; then
+        return 0
+    fi
+    echo "  ${ERROR} Failed to copy $3"
+    copy_failed+=("$3")
+    if [ -n "$_bak" ] && cat "$_bak" > "$2"; then
+        rm -f "$_bak"
+        echo "  ${WARN} Put your original $3 back"
+    fi
+    return 1
+}
+
 # $HOME as it goes into a file:// URI (GTK/Thunar bookmarks): percent-encoded.
 # Put in raw, a home with a space (/home/John Doe) turned every sidebar entry
 # into file:///home/John, labelled "Doe/Documents".
@@ -179,13 +217,17 @@ restore_mango_state() { # backup
        && is_animation_preset "$_bak/animations.conf" "$HOME/.config/mango/animations"; then
         cp "$_bak/animations.conf" "$HOME/.config/mango/animations.conf" && echo "  ${OK} Kept your animation preset from the previous install"
     fi
-    # The group tabs' tint for the current wallpaper, which WallustSwww.sh
-    # measures at every wallpaper change; without it the tabs take the
-    # dark-wallpaper tint until the wallpaper next changes.
-    if [ -f "$_bak/state/group-tint.conf" ] && [ ! -e "$HOME/.config/mango/state/group-tint.conf" ]; then
-        mkdir -p "$HOME/.config/mango/state"
-        cp "$_bak/state/group-tint.conf" "$HOME/.config/mango/state/group-tint.conf" && echo "  ${OK} Kept your group tab tint"
-    fi
+    # What the desktop's scripts write for this machine: the group tabs' tint for
+    # the current wallpaper (WallustSwww.sh, at a wallpaper change), the laptop
+    # keys, NVIDIA environment and special-workspace size (MachineConf.sh) and
+    # the interface size (DisplayDensity.sh), both at login. mango reloads on
+    # the copy, so a re-run from the desktop lost them until the next login.
+    for _state in "$_bak"/state/*.conf; do
+        if [ -f "$_state" ] && [ ! -e "$HOME/.config/mango/state/${_state##*/}" ]; then
+            mkdir -p "$HOME/.config/mango/state"
+            cp "$_state" "$HOME/.config/mango/state/" && echo "  ${OK} Kept this machine's state/${_state##*/}"
+        fi
+    done
 }
 
 # Settings changed from the desktop that live INSIDE files the repo also ships,
@@ -296,11 +338,12 @@ for file in .zshrc .zprofile .bashrc .bash_profile pokefetch_perfect; do
         # Not a copy of the untouched /etc/skel file: useradd put that there, so
         # every fresh install started with .bashrc and .bash_profile backups of
         # distro boilerplate that nobody wrote.
+        _bk=""
         if [ -f "$HOME/$file" ] && ! cmp -s "$SCRIPT_DIR/$file" "$HOME/$file" \
            && ! cmp -s "/etc/skel/$file" "$HOME/$file"; then
-            cp "$HOME/$file" "$HOME/$file.backup-$BACKUP_STAMP" && echo "  ${NOTE} Backed up existing $file to $file.backup-$BACKUP_STAMP"
+            _bk=backup
         fi
-        if cp "$SCRIPT_DIR/$file" "$HOME/" 2>/dev/null; then
+        if deploy_file "$SCRIPT_DIR/$file" "$HOME/$file" "$file" "$_bk"; then
             # .zshrc runs pokefetch_perfect only when it is executable
             # (`[ -x "$HOME/pokefetch_perfect" ]`), and skips it silently when
             # not - and cp does not make it so: a new copy takes the checkout's
@@ -321,19 +364,23 @@ if [ -d "$SCRIPT_DIR/.local/bin" ]; then
     # chmod only what we copied. A blanket chmod +x on ~/.local/bin/* would also
     # flip the mode of unrelated things already installed there (uv, aws, claude).
     for _src in "$SCRIPT_DIR/.local/bin/"*; do
-        [ -e "$_src" ] || continue
+        # Files only: python leaves a __pycache__ next to them.
+        [ -f "$_src" ] || continue
         # Same cmp-then-back-up as the shell files: an edited script used to be
         # replaced with nothing left of the edit.
         _dst="$HOME/.local/bin/$(basename "$_src")"
+        _bk=""
         if [ -f "$_dst" ] && ! cmp -s "$_src" "$_dst"; then
-            # chmod -x: ~/.local/bin is on PATH, and an executable backup
-            # would show up there as a command.
-            cp "$_dst" "$_dst.backup-$BACKUP_STAMP" && chmod -x "$_dst.backup-$BACKUP_STAMP" \
-                && echo "  ${NOTE} Backed up existing $(basename "$_src") to $(basename "$_src").backup-$BACKUP_STAMP"
+            _bk=backup
         fi
-        if cp "$_src" "$HOME/.local/bin/"; then
-            chmod +x "$HOME/.local/bin/$(basename "$_src")"
+        if deploy_file "$_src" "$_dst" "$(basename "$_src")" "$_bk"; then
+            chmod +x "$_dst"
             echo "  ${OK} Copied $(basename "$_src")"
+        fi
+        # ~/.local/bin is on PATH, and an executable backup would show up there
+        # as a command.
+        if [ -f "$_dst.backup-$BACKUP_STAMP" ]; then
+            chmod -x "$_dst.backup-$BACKUP_STAMP"
         fi
     done
 fi
@@ -344,14 +391,18 @@ if [ -d "$SCRIPT_DIR/.local/share" ]; then
     mkdir -p "$HOME/.local/share"
     # Per file, backed up first when it differs (the dunst D-Bus service
     # override, say) - a plain cp -r used to replace an edited one silently.
+    _share_ok=yes
     while IFS= read -r -d '' _src; do
         _rel="${_src#"$SCRIPT_DIR/.local/share/"}"
         _dst="$HOME/.local/share/$_rel"
-        if [ -f "$_dst" ] && ! cmp -s "$_src" "$_dst"; then
-            cp "$_dst" "$_dst.backup-$BACKUP_STAMP" && echo "  ${NOTE} Backed up existing $_rel to $(basename "$_rel").backup-$BACKUP_STAMP"
+        if [ -f "$_dst" ] && cmp -s "$_src" "$_dst"; then
+            continue
         fi
+        deploy_file "$_src" "$_dst" "$_rel" backup || _share_ok=no
     done < <(find "$SCRIPT_DIR/.local/share" -type f -print0)
-    cp -r "$SCRIPT_DIR/.local/share/." "$HOME/.local/share/" 2>/dev/null && echo "  ${OK} Copied .local/share data files"
+    if [ "$_share_ok" = yes ]; then
+        echo "  ${OK} Copied .local/share data files"
+    fi
 fi
 
 # ~/.config has to exist before anything is copied into it. On a fresh machine
@@ -359,7 +410,7 @@ fi
 # copies below used to run before the mkdir further down and fail silently.
 mkdir -p "$HOME/.config"
 
-# Back up a top-level ~/.config file before the repo copy replaces it.
+# Copy a top-level ~/.config file, backing up the one it replaces.
 #
 # Unlike the shell files above and the config directories below, mimeapps.list
 # and the user-dirs files used to be replaced with no backup at all - and
@@ -382,22 +433,21 @@ mkdir -p "$HOME/.config"
 #     still counts.
 # A changed default app or a moved Downloads is a line the repo does not have,
 # so that is still backed up.
-backup_config_file() {
-    local _src="$1" _dst="$2"
-    [ -f "$_dst" ] || return 0
-    if grep -vxF -f "$_src" \
+deploy_config_file() { # file name, in config/ and ~/.config/
+    local _src="$SCRIPT_DIR/config/$1" _dst="$HOME/.config/$1" _bk=""
+    if [ -f "$_dst" ] && grep -vxF -f "$_src" \
             -f <(sed -n 's/^\([A-Z_]\+\)=\(.*\)$/XDG_\1_DIR="$HOME\/\2"/p' /etc/xdg/user-dirs.defaults 2>/dev/null) \
             "$_dst" | grep -q .; then
-        cp "$_dst" "$_dst.backup-$BACKUP_STAMP" && echo "  ${NOTE} Backed up existing $(basename "$_dst") to $(basename "$_dst").backup-$BACKUP_STAMP"
+        _bk=backup
     fi
+    deploy_file "$_src" "$_dst" "$1" "$_bk" && echo "  ${OK} Copied $1"
 }
 
 # Copy XDG user directories configuration
 printf "\n${INFO} Copying XDG user directories configuration...\n"
 for file in user-dirs.dirs user-dirs.locale; do
     if [ -f "$SCRIPT_DIR/config/$file" ]; then
-        backup_config_file "$SCRIPT_DIR/config/$file" "$HOME/.config/$file"
-        cp "$SCRIPT_DIR/config/$file" "$HOME/.config/" 2>/dev/null && echo "  ${OK} Copied $file"
+        deploy_config_file "$file"
     fi
 done
 
@@ -439,8 +489,7 @@ fi
 printf "\n${INFO} Copying MIME type associations...\n"
 for file in mimeapps.list xdg-terminals.list; do
     if [ -f "$SCRIPT_DIR/config/$file" ]; then
-        backup_config_file "$SCRIPT_DIR/config/$file" "$HOME/.config/$file"
-        cp "$SCRIPT_DIR/config/$file" "$HOME/.config/" 2>/dev/null && echo "  ${OK} Copied $file"
+        deploy_config_file "$file"
     fi
 done
 
@@ -570,13 +619,6 @@ rollback_replace() {
 trap '' PIPE
 trap 'trap "" INT TERM HUP; echo; rollback_replace; exit 130' INT TERM HUP
 
-# Directories that could not be copied. The run carries on with the rest, then
-# exits 1 and leaves Install-Logs/.dots-failed for 02-Final-Check.sh - it used to
-# `exit 1` on the spot, which skipped every later step, and install.sh ignores
-# dotfiles-main.sh's status, so the final check then passed anyway.
-copy_failed=()
-DOTS_FAILED="$SCRIPT_DIR/../Install-Logs/.dots-failed"
-
 for dir in "${config_dirs[@]}"; do
     if [ -d "$SCRIPT_DIR/config/$dir" ]; then
         # Back up to a timestamped name. A fixed "$dir.backup" target breaks on
@@ -600,7 +642,7 @@ for dir in "${config_dirs[@]}"; do
         if [ "$dir" = "gtk-3.0" ] && [ -f "$_cmp_src/bookmarks" ]; then
             _cmp_tmp=$(mktemp -d)
             cp -r "$_cmp_src/." "$_cmp_tmp/"
-            sed -i "s|\$HOME|$HOME|g" "$_cmp_tmp/bookmarks"
+            sed -i "s|\$HOME|$HOME_URI|g" "$_cmp_tmp/bookmarks"
             _cmp_src="$_cmp_tmp"
         fi
         # hypr and mango likewise: compared against the repo copy with this
@@ -627,6 +669,13 @@ for dir in "${config_dirs[@]}"; do
                && is_animation_preset "$_live/animations.conf" "$_cmp_tmp/animations"; then
                 cp "$_live/animations.conf" "$_cmp_tmp/animations.conf"
             fi
+            # Monitor profiles saved by hand, which the repo does not have.
+            for _p in "$_live"/Monitor_Profiles/*; do
+                if [ -f "$_p" ] && [ ! -e "$_cmp_tmp/Monitor_Profiles/${_p##*/}" ]; then
+                    mkdir -p "$_cmp_tmp/Monitor_Profiles"
+                    cp "$_p" "$_cmp_tmp/Monitor_Profiles/"
+                fi
+            done
             _cmp_src="$_cmp_tmp"
         fi
         # xfce4: Thunar rewrites its last-* window and view keys in thunar.xml
@@ -669,7 +718,7 @@ for dir in "${config_dirs[@]}"; do
         # and on a wallpaper change.
         _cmp_x=()
         case "$dir" in
-            hypr)       _cmp_x=(.initial_startup_done .wallpaper_current .wallpaper_modified .wallpaper_video wallust) ;;
+            hypr)       _cmp_x=(.initial_startup_done .wallpaper_current .wallpaper_modified .wallpaper_video .wallpaper_video_frame.png wallust) ;;
             mango)      _cmp_x=(wallust state) ;;
             rust-bar)   _cmp_x=(wallust-colors.json) ;;
             wallust)    _cmp_x=(output) ;;
@@ -796,18 +845,13 @@ for dir in "${dropin_dirs[@]}"; do
         if [ -f "$_dst" ] && cmp -s "$_f" "$_dst"; then
             continue
         fi
-        if [ -f "$_dst" ]; then
-            cp -p "$_dst" "$_dst.backup-$BACKUP_STAMP" \
-                && echo "  ${NOTE} Backed up existing $dir/$_rel to $(basename "$_dst").backup-$BACKUP_STAMP"
-        fi
-        mkdir -p "$(dirname "$_dst")" && cp "$_f" "$_dst" || _dropin_ok=no
+        deploy_file "$_f" "$_dst" "$dir/$_rel" backup || _dropin_ok=no
     done < <(find "$_want" -type f -print0)
     rm -rf "$_want"
     if [ "$_dropin_ok" = yes ]; then
         echo "  ${OK} Copied $dir (file by file - files of your own in it stay)"
     else
         echo "  ${ERROR} Failed to copy some of $dir"
-        copy_failed+=("$dir")
     fi
 done
 
@@ -1071,25 +1115,34 @@ if [ -d "$SCRIPT_DIR/config/herdr" ]; then
     # Compare against the template with this machine's $HOME filled in, which
     # is what an up-to-date install holds - otherwise every re-run backed up an
     # identical file just because its placeholders had been resolved.
+    _bk=""
     if [ -f "$_herdr_cfg" ] && ! herdr_resolve "$SCRIPT_DIR/config/herdr/config.toml" - | cmp -s - "$_herdr_cfg"; then
-        cp "$_herdr_cfg" "$_herdr_cfg.backup-$BACKUP_STAMP" && echo "  ${NOTE} Backed up existing config.toml to config.toml.backup-$BACKUP_STAMP"
+        _bk=backup
     fi
-    if cp -r "$SCRIPT_DIR/config/herdr/." "$HOME/.config/herdr/"; then
-        # [[keys.command]] entries need absolute paths, and a tracked dotfile
-        # cannot carry one machine's $HOME, so the repo copy says __HOME__.
-        # Resolved HERE, not only in install-scripts/herdr.sh: running
-        # dotfiles-main.sh on its own (which the installer suggests as the retry
-        # for a failed dots step) used to lay the template back down and leave
-        # every tab and close-workspace bind pointing at __HOME__/.local/bin.
-        if herdr_resolve "$_herdr_cfg" "$_herdr_cfg"; then
-            echo "  ${OK} Copied herdr config (paths resolved to $HOME)"
-        else
-            echo "  ${ERROR} Could not resolve __HOME__ in $_herdr_cfg - the herdr tab binds will do nothing"
+    # [[keys.command]] entries need absolute paths, and a tracked dotfile cannot
+    # carry one machine's $HOME, so the repo copy says __HOME__. Resolved HERE,
+    # not only in install-scripts/herdr.sh: running dotfiles-main.sh on its own
+    # (which the installer suggests as the retry for a failed dots step) used to
+    # lay the template back down and leave every tab and close-workspace bind
+    # pointing at __HOME__/.local/bin. Resolved before it is put in place, so
+    # herdr never reads the template.
+    _herdr_new=$(mktemp)
+    chmod 644 "$_herdr_new"
+    if ! herdr_resolve "$SCRIPT_DIR/config/herdr/config.toml" "$_herdr_new"; then
+        echo "  ${ERROR} Could not resolve __HOME__ in herdr's config.toml - not copied"
+        copy_failed+=("herdr/config.toml")
+    elif deploy_file "$_herdr_new" "$_herdr_cfg" herdr/config.toml "$_bk"; then
+        echo "  ${OK} Copied herdr config (paths resolved to $HOME)"
+    fi
+    rm -f "$_herdr_new"
+    # The rest: the plugins and sounds.
+    for _src in "$SCRIPT_DIR/config/herdr/"*; do
+        [ "${_src##*/}" != config.toml ] || continue
+        if ! cp -r "$_src" "$HOME/.config/herdr/"; then
+            echo "  ${ERROR} Failed to copy herdr/${_src##*/}"
+            copy_failed+=("herdr/${_src##*/}")
         fi
-    else
-        echo "  ${ERROR} Failed to copy herdr config"
-        copy_failed+=("herdr")
-    fi
+    done
 fi
 
 # Deploy LibreWolf's setup: the new tab (2 rows x 10 pinned sites, wider gaps),
@@ -1132,14 +1185,12 @@ elif [ -d "$_lw_src" ]; then
     # applies it.
     mkdir -p "$_lw_root"
     _lw_cfg="$_lw_root/librewolf.overrides.cfg"
+    _bk=""
     if [ -f "$_lw_cfg" ] && ! cmp -s "$_lw_src/librewolf.overrides.cfg" "$_lw_cfg"; then
-        cp "$_lw_cfg" "$_lw_cfg.backup-$BACKUP_STAMP" && echo "  ${NOTE} Backed up existing librewolf.overrides.cfg to librewolf.overrides.cfg.backup-$BACKUP_STAMP"
+        _bk=backup
     fi
-    if cp "$_lw_src/librewolf.overrides.cfg" "$_lw_cfg"; then
+    if deploy_file "$_lw_src/librewolf.overrides.cfg" "$_lw_cfg" librewolf.overrides.cfg "$_bk"; then
         echo "  ${OK} Copied librewolf.overrides.cfg"
-    else
-        echo "  ${ERROR} Failed to copy librewolf.overrides.cfg"
-        copy_failed+=("librewolf")
     fi
 
     _lw_dir=$(_lw_profile)
@@ -1154,27 +1205,20 @@ elif [ -d "$_lw_src" ]; then
     if [ -z "$_lw_dir" ]; then
         echo "  ${WARN} Could not find or create a LibreWolf profile - copy userContent.css and userChrome.css from $_lw_src/chrome/ into its chrome/ folder by hand"
     else
-        mkdir -p "$_lw_dir/chrome"
-        _lw_css_failed=false
         for _lw_name in userContent.css userChrome.css; do
             case "$_lw_name" in
                 userContent.css) _lw_what="new-tab tile spacing" ;;
                 *)               _lw_what="dark login drop-down" ;;
             esac
             _lw_css="$_lw_dir/chrome/$_lw_name"
+            _bk=""
             if [ -f "$_lw_css" ] && ! cmp -s "$_lw_src/chrome/$_lw_name" "$_lw_css"; then
-                cp "$_lw_css" "$_lw_css.backup-$BACKUP_STAMP" && echo "  ${NOTE} Backed up existing $_lw_name to $_lw_name.backup-$BACKUP_STAMP"
+                _bk=backup
             fi
-            if cp "$_lw_src/chrome/$_lw_name" "$_lw_css"; then
+            if deploy_file "$_lw_src/chrome/$_lw_name" "$_lw_css" "librewolf/$_lw_name" "$_bk"; then
                 echo "  ${OK} Copied $_lw_name into $(basename "$_lw_dir") ($_lw_what; restart LibreWolf if it is open)"
-            else
-                echo "  ${ERROR} Failed to copy $_lw_name"
-                _lw_css_failed=true
             fi
         done
-        if [ "$_lw_css_failed" = true ]; then
-            copy_failed+=("librewolf")
-        fi
     fi
 fi
 

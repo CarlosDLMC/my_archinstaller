@@ -1,8 +1,8 @@
 #!/bin/bash
 # Limine boot-menu theme + no auto-boot countdown.
 #
-# CachyOS installs Limine bare (the pretty menu on its live ISO is GRUB). This puts the
-# wallpaper from assets/limine/ on the ESP and prepends the global options from
+# CachyOS's installer writes a Limine theme of its own, Arch's leaves it bare. This puts
+# the wallpaper from assets/limine/ on the ESP and prepends the global options from
 # assets/limine/theme.conf to limine.conf, then sets `timeout: no` so the menu waits
 # for a choice instead of booting the default after a countdown.
 #
@@ -13,7 +13,8 @@
 #   - only when limine.conf already exists (preset "auto" = Limine detected);
 #   - the file is backed up next to itself as limine.conf.pre-theme (kept, never
 #     overwritten) before the first change;
-#   - the edit is confined to a marked block at the top plus the one `timeout:` line;
+#   - the edit is confined to a marked block at the top plus the one `timeout:` line
+#     and the other theme's `wallpaper:` and bright-colour lines, commented out;
 #     the OS entries below are compared before and after and the change is rolled
 #     back if they differ;
 #   - an unknown key or a missing wallpaper only degrades the look - Limine ignores
@@ -28,8 +29,8 @@
 #
 # Undo it with `install-scripts/limine.sh --revert`. That takes the block out of
 # the CURRENT limine.conf and puts the old `timeout:` line back (recorded inside
-# the block when it was first written), under the same entry comparison and
-# enrollment handling. It used to say "revert with sudo cp limine.conf.pre-theme
+# the block when it was first written) and the commented-out lines, under the same
+# entry comparison and enrollment handling. It used to say "revert with sudo cp limine.conf.pre-theme
 # limine.conf" - but that backup is the first-ever copy, and on CachyOS every
 # kernel_path/module_path carries a BLAKE2 hash (ENABLE_VERIFICATION=yes in
 # /etc/limine-entry-tool.conf). After the next kernel or initramfs update those
@@ -62,6 +63,8 @@ MARK_END='# --- end theme ---'
 # (Limine skips comments) so --revert knows what to put back: the whole original
 # line, "(no timeout line)" if there was none, or "(unknown)".
 TIMEOUT_MARK='# limine.sh --revert restores:'
+# In front of another theme's line that is switched off while ours is in.
+OFF_MARK='# off for the my_archinstaller theme: '
 
 if [ "$MODE" = revert ]; then
   printf "\n%s - Removing the ${SKY_BLUE}Limine boot menu${RESET} theme \n" "${NOTE}"
@@ -155,9 +158,9 @@ if sudo test -f "$CONF.pre-theme"; then sudo cat "$CONF.pre-theme" > "$TMP.pre";
 # failing python3 (not installed yet, say) would end the script right here with
 # nothing printed.
 _py=0
-_result=$(python3 - "$MODE" "$TMP.orig" "$THEME" "$TMP" "$MARK_START" "$MARK_END" "$TIMEOUT_MARK" "$TMP.pre" <<'EOF'
+_result=$(python3 - "$MODE" "$TMP.orig" "$THEME" "$TMP" "$MARK_START" "$MARK_END" "$TIMEOUT_MARK" "$TMP.pre" "$OFF_MARK" <<'EOF'
 import re, sys
-mode, orig, theme, out, ms, me, tm, pre = sys.argv[1:9]
+mode, orig, theme, out, ms, me, tm, pre, off = sys.argv[1:10]
 cur = open(orig, newline='').read()
 nl = '\r\n' if '\r\n' in cur else '\n'
 cur = cur.replace('\r\n', '\n')
@@ -200,6 +203,19 @@ else:
     saved = timeout_line(rest) or '(no timeout line)'
 
 lines = rest.split('\n')
+# Another theme's lines among the global options (above the first entry):
+# CachyOS's installer writes one. For most keys the first line wins, which is
+# ours, but Limine takes EVERY `wallpaper:` and picks one at random at each boot,
+# and the bright colours are not in our block at all. Commented out, not
+# deleted, so --revert can put them back.
+OTHER = re.compile(r'^\s*(wallpaper|term_background_bright|term_foreground_bright)\s*:', re.I)
+for i, l in enumerate(lines):
+    if l.lstrip().startswith('/'):
+        break
+    if mode == 'apply' and OTHER.match(l):
+        lines[i] = off + l
+    elif mode == 'revert' and l.startswith(off):
+        lines[i] = l[len(off):]
 idx = next((i for i, l in enumerate(lines) if l.startswith('timeout:')), None)
 if mode == 'apply':
     block = open(theme).read().rstrip('\n')

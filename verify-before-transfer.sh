@@ -64,6 +64,20 @@ for _file in install-scripts/Global_functions.sh install-scripts/nvidia_detect.s
              dotfiles/.local/bin/pokefetch-merge diagnose.sh; do
     check_file "$_file"
 done
+# What the other scripts build from pkgbuilds/ (mango itself among them), with
+# the patches and install files each PKGBUILD names. Read in a subshell, so its
+# variables stay out of this one.
+for _pkg in mangowm rofi satty omawrite omacut; do
+    check_file "pkgbuilds/$_pkg/PKGBUILD"
+    while read -r _file; do
+        check_file "pkgbuilds/$_pkg/$_file"
+    done < <( [ -f "pkgbuilds/$_pkg/PKGBUILD" ] || exit 0
+              CARCH=x86_64
+              source "pkgbuilds/$_pkg/PKGBUILD" >/dev/null 2>&1
+              for _s in "${source[@]}" ${install:+"$install"}; do
+                  case "$_s" in *://*) ;; *) echo "$_s" ;; esac
+              done )
+done
 # icons/: the logo cuts plymouth.sh and hackbgrt.sh render from. GTK-themes-icons/:
 # the GTK theme, icons and cursor gtk_themes.sh extracts.
 for _dir in assets icons GTK-themes-icons rust-bar/src dotfiles/wallpapers dotfiles/.local/bin dotfiles/config/hypr \

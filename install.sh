@@ -573,7 +573,15 @@ if [ "$nvidia_tier" != "none" ]; then
     [ -n "$_nv_driver" ] && nvidia_supported=true
     if [ "$nvidia_supported" != "true" ]; then
         # Kepler or older. "auto" leaves it alone below, so nouveau keeps working.
-        echo "${WARN} NVIDIA GPU detected, but it is Kepler or older: no maintained proprietary driver supports it. Keeping nouveau." | tee -a "$LOG"
+        if pacman -T nvidia-utils &>/dev/null; then
+            # nvidia-utils brings its own "blacklist nouveau" (archinstall's
+            # NVIDIA choice), so "keeping nouveau" would not be true. Not removed
+            # from here: with a newer card beside the old one it drives that.
+            echo "${WARN} NVIDIA GPU detected, and (one of them) is Kepler or older: no maintained proprietary driver supports it. The installed nvidia-utils blacklists nouveau, so that card has no driver." | tee -a "$LOG"
+            echo "${NOTE} If it is your only NVIDIA card, remove the packages ${MAGENTA}pacman -Qs nvidia${RESET} lists and rebuild the initramfs to get nouveau back." | tee -a "$LOG"
+        else
+            echo "${WARN} NVIDIA GPU detected, but it is Kepler or older: no maintained proprietary driver supports it. Keeping nouveau." | tee -a "$LOG"
+        fi
     elif [ "$preset_mode" == "true" ]; then
         echo "${NOTE} NVIDIA GPU detected (driver: ${_nv_driver}). It is configured unless the preset sets nvidia=\"OFF\"." | tee -a "$LOG"
     else
@@ -1063,7 +1071,8 @@ printf '%s\n' "$selected_options" > Install-Logs/.selected-options 2>/dev/null |
 # Same treatment for the checksum-failure manifest, for the same reason: a
 # stale tarball from a previous run must not be reported against this one.
 : > "Install-Logs/.checksum-failures"
-# And for failed initramfs rebuilds (INITRAMFS_FAILED_MANIFEST).
+# And for failed initramfs rebuilds (INITRAMFS_FAILED_MANIFEST). Not
+# .initramfs-pending: a rebuild an earlier run still owes stays owed.
 : > "Install-Logs/.initramfs-failures"
 # Until this run reaches its final check, the lists above hold only part of it:
 # pacman.sh, locales.sh or the AUR helper build can still stop the whole run

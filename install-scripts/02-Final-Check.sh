@@ -218,7 +218,11 @@ check_outcome "wifi-wired-toggle.service is not enabled - after a shutdown with 
 # A failed initramfs rebuild boots the previous image: no NVIDIA modules, no
 # nouveau blacklist, no new plymouth theme. Nothing else here can see that.
 if [ -s "$INITRAMFS_FAILED_MANIFEST" ]; then
-    outcome_failures+=("initramfs rebuild failed in: $(sort -u "$INITRAMFS_FAILED_MANIFEST" | tr '\n' ' ')- fix the error in Install-Logs/, then re-run that script: a successful rebuild clears this. By hand works too (sudo limine-mkinitcpio on CachyOS+Limine, else sudo mkinitcpio -P), then empty Install-Logs/.initramfs-failures")
+    outcome_failures+=("initramfs rebuild failed in: $(sort -u "$INITRAMFS_FAILED_MANIFEST" | tr '\n' ' ')- fix the error in Install-Logs/, then re-run that script: a successful rebuild clears this. By hand works too (sudo limine-mkinitcpio on CachyOS+Limine, else sudo mkinitcpio -P), then rm Install-Logs/.initramfs-*")
+elif [ -e "$INITRAMFS_PENDING" ]; then
+    # The list above is per run; this marker is not. A rebuild that failed in an
+    # earlier run, and that nothing in this one did again.
+    outcome_failures+=("an initramfs rebuild from an earlier run never finished - rebuild it (sudo limine-mkinitcpio on CachyOS+Limine, else sudo mkinitcpio -P), then rm Install-Logs/.initramfs-pending")
 fi
 
 if selected dots; then
@@ -270,6 +274,17 @@ if selected ly; then
     check_outcome "/etc/ly/config.ini does not match assets/ly/config.ini with the ${LY_FLAG:-installed} flag (install-scripts/ly_config.sh)" \
         bash -c 'flag=${LY_FLAG:-$(sed -n "s#^dur_file_path *=.*/\([a-z]*\)-flag-[a-z]*\.dur.*#\1#p" /etc/ly/config.ini | head -1)}
                  cmp -s /etc/ly/config.ini <(sed "s#^\([# ]*dur_file_path *= */etc/ly/\)[a-z]*-flag-#\1${flag}-flag-#" assets/ly/config.ini)'
+    # And the flag it names, whole: ly draws nothing for a missing or cut-short
+    # one. Which of the panel cuts it is was ly_config.sh's choice, so any will do.
+    check_outcome "the login screen's flag file is missing or incomplete in /etc/ly - no flag on the login screen (install-scripts/ly_config.sh)" \
+        bash -c 'dur=$(sed -n "s#^dur_file_path *= *##p" /etc/ly/config.ini | head -1); dur=${dur%% *}
+                 name=${dur##*/}; name=${name%.dur}
+                 for f in assets/ly/"$name"-*.dur; do cmp -s "$dur" "$f" && exit 0; done; exit 1'
+    # Two ly instances fight over the console (archinstall enables ly@tty1).
+    check_outcome "another ly instance is enabled next to ly@tty2 (install-scripts/ly.sh)" \
+        bash -c 'for u in /etc/systemd/system/*.wants/ly@*.service; do
+                     if [ -L "$u" ] && [ "${u##*/}" != ly@tty2.service ]; then exit 1; fi
+                 done; exit 0'
     # config.ini hides the shell, xinitrc and xsessions entries, so
     # /usr/share/wayland-sessions is ly's only source of sessions - and ly 1.4.1
     # does not guard an empty list (it indexes items[len - 1]), so a login
@@ -294,6 +309,10 @@ if selected zsh; then
     done
 fi
 
+# The generation of the card(s): what counts as a working module depends on it
+# (nvidia_module_fits, Global_functions.sh).
+_nv_tier=$("$SCRIPT_DIR/nvidia_detect.sh" 2>/dev/null) || _nv_tier=none
+
 if selected nvidia; then
     # The module, not the package: a DKMS build that failed inside pacman's hook
     # still leaves the dkms package "installed". One check per installed kernel,
@@ -303,8 +322,8 @@ if selected nvidia; then
         # Installed kernels only (vmlinuz owned by a package) - see nvidia.sh.
         pacman -Qqo "${_moddir}vmlinuz" &>/dev/null || continue
         _kver=$(basename "$_moddir")
-        check_outcome "no NVIDIA kernel module for $(cat "$_moddir/pkgbase") ($_kver) - that kernel boots without the NVIDIA driver (install-scripts/nvidia.sh)" \
-            modinfo -k "$_kver" -n nvidia
+        check_outcome "no NVIDIA kernel module that drives this card for $(cat "$_moddir/pkgbase") ($_kver) - that kernel boots without the NVIDIA driver (install-scripts/nvidia.sh)" \
+            nvidia_module_fits "$_kver" "$_nv_tier"
     done
 fi
 
@@ -327,7 +346,7 @@ if [ ${#_nv_masks[@]} -ne 0 ]; then
         [ -f "$_moddir/pkgbase" ] || continue
         pacman -Qqo "${_moddir}vmlinuz" &>/dev/null || continue
         _kver=$(basename "$_moddir")
-        if modinfo -k "$_kver" -n nvidia &>/dev/null; then
+        if nvidia_module_fits "$_kver" "$_nv_tier"; then
             outcome_failures+=("nouveau blacklist still masked (${_nv_masks[*]} -> /dev/null, left by a failed nvidia.sh) although $(cat "$_moddir/pkgbase") ($_kver) has the NVIDIA module now - nouveau competes with nvidia for the card; re-run install-scripts/nvidia.sh")
             break
         fi
@@ -442,12 +461,14 @@ if selected herdr; then
         systemctl --user is-enabled herdr-workspace-numbers.service
     # A plugin herdr has not registered is files on disk and nothing else: no
     # error anywhere, the notices just never come.
-    check_outcome "the herdr agent-notify plugin is not registered - no notice when an agent finishes or is blocked on another workspace (install-scripts/herdr.sh)" \
-        bash -c '"$HOME/.local/bin/herdr" plugin list --json 2>/dev/null | grep -q "\"plugin_id\":\"agent-notify\""'
-    check_outcome "the herdr agent-awake plugin is not registered - the screen goes idle (screensaver, lock) while an agent is working (install-scripts/herdr.sh)" \
-        bash -c '"$HOME/.local/bin/herdr" plugin list --json 2>/dev/null | grep -q "\"plugin_id\":\"agent-awake\""'
-    check_outcome "the herdr agent-labels plugin is not registered - the sidebar shows the agents' states in English (install-scripts/herdr.sh)" \
-        bash -c '"$HOME/.local/bin/herdr" plugin list --json 2>/dev/null | grep -q "\"plugin_id\":\"agent-labels\""'
+    for _plugin in "agent-notify:no notice when an agent finishes or is blocked on another workspace" \
+                   "agent-awake:the screen goes idle (screensaver, lock) while an agent is working" \
+                   "agent-order:the Agents tab is not sorted by state" \
+                   "agent-labels:the sidebar shows the agents' states in English" \
+                   "git-changes:ALT+G opens no commit window"; do
+        check_outcome "the herdr ${_plugin%%:*} plugin is not registered - ${_plugin#*:} (install-scripts/herdr.sh)" \
+            bash -c '"$HOME/.local/bin/herdr" plugin list --json 2>/dev/null | grep -q "\"plugin_id\":\"$1\""' _ "${_plugin%%:*}"
+    done
     # Every [[keys.command]] entry that runs a command names a helper script by
     # absolute path, and a binding whose script did not ship does nothing and
     # reports nothing - the same silent failure the __HOME__ check above exists

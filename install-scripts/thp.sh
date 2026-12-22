@@ -31,11 +31,6 @@ RULE=/etc/tmpfiles.d/thp-madvise.conf
 
 printf "\n%s - Setting transparent huge pages to ${SKY_BLUE}madvise${RESET} \n" "${NOTE}"
 
-if [ ! -e "$THP" ]; then
-  echo "${NOTE} This kernel has no transparent huge pages ($THP) - nothing to do." | tee -a "$LOG"
-  exit 0
-fi
-
 if ! sudo tee "$RULE" >/dev/null <<'EOF'
 # Transparent huge pages only where a program asks for them (madvise), not for
 # all anonymous memory - see install-scripts/thp.sh in my_archinstaller.
@@ -47,6 +42,14 @@ then
   exit 1
 fi
 echo "${OK} Wrote $RULE (applied at every boot)." | tee -a "$LOG"
+
+# After the rule, not before it: the running kernel (linux-rt has no THP) need not
+# be the one that boots next, and where the file is missing tmpfiles skips the
+# line. Without the rule the final check failed there, on every run.
+if [ ! -e "$THP" ]; then
+  echo "${NOTE} This kernel has no transparent huge pages ($THP) - the rule waits for one that does." | tee -a "$LOG"
+  exit 0
+fi
 
 # The same command the boot runs, so this also proves the rule itself works.
 if sudo systemd-tmpfiles --create --boot "$RULE" 2>&1 | tee -a "$LOG" \

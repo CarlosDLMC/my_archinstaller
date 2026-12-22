@@ -154,8 +154,14 @@ WIN_PART=""
 while IFS= read -r _p; do
   _part=$(resolve_part "$_p")
   [ -n "$_part" ] && [ -b "$_part" ] || fail "Could not find the partition behind '$_p' in $CONF."
-  [ -z "$WIN_PART" ] || [ "$_part" = "$WIN_PART" ] \
-    || fail "$CONF has Windows entries on more than one partition ($WIN_PART, $_part) - not guessing which to change."
+  if [ -n "$WIN_PART" ] && [ "$_part" != "$WIN_PART" ]; then
+    # Skipped, like Secure Boot and BitLocker above, not failed: two Windows
+    # disks are a normal machine, no re-run can change that, and a failure here
+    # stopped the preset's reboot over a boot logo.
+    echo "${WARN} $CONF has Windows entries on more than one partition ($WIN_PART, $_part) - not guessing which one gets the logo. Skipping." | tee -a "$LOG"
+    clear_package_failure "hackbgrt"
+    exit 0
+  fi
   WIN_PART=$_part
 done <<< "$_prefixes"
 _prefix=$(paste -sd' ' <<< "$_prefixes")
@@ -174,7 +180,9 @@ _efi_dir=$(dirname "$(dirname "$(dirname "$_ms_boot")")")
 
 # 3. HackBGRT itself, pinned and checked.
 echo "${NOTE} Downloading HackBGRT ${HACKBGRT_VERSION}..." | tee -a "$LOG"
-curl -fsSL --retry 3 -o "$HB_TMP/hackbgrt.zip" "$HACKBGRT_URL" 2>>"$LOG" || fail "Could not download $HACKBGRT_URL."
+# --speed-limit/--speed-time, as in herdr.sh: a connection that stalls gives up
+# instead of holding the unattended run for ever.
+curl -fsSL --connect-timeout 20 --speed-limit 10240 --speed-time 60 --retry 3 --retry-delay 5 --retry-all-errors -o "$HB_TMP/hackbgrt.zip" "$HACKBGRT_URL" 2>>"$LOG" || fail "Could not download $HACKBGRT_URL."
 _sum=$(sha256sum "$HB_TMP/hackbgrt.zip" | cut -d' ' -f1)
 [ "$_sum" = "$HACKBGRT_SHA256" ] || fail "HackBGRT download has sha256 $_sum, expected $HACKBGRT_SHA256 - not using it."
 mkdir -p "$HB_TMP/x"

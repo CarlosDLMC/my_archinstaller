@@ -48,6 +48,19 @@ for login_manager in lightdm gdm3 gdm lxdm sddm greetd lemurs plasmalogin cosmic
   fi
 done
 
+# Another instance of ly's own template: archinstall's ly greeter enables
+# ly@tty1 (and takes getty@tty1 away for it). Next to ly@tty2 that is a second
+# login screen fighting over the console. Disabled only, not stopped: it may be
+# the session this runs in.
+for _ly_unit in /etc/systemd/system/*.wants/ly@*.service; do
+  [ -L "$_ly_unit" ] || continue
+  _ly_name="${_ly_unit##*/}"
+  [ "$_ly_name" != ly@tty2.service ] || continue
+  echo "Disabling $_ly_name (ly runs on tty2 here)..." | tee -a "$LOG"
+  sudo systemctl disable "$_ly_name" 2>&1 | tee -a "$LOG"
+  sudo systemctl enable "getty@${_ly_name#ly@}" 2>&1 | tee -a "$LOG"
+done
+
 printf "${NOTE} Enabling ly display manager on tty2...\n"
 sudo systemctl enable ly@tty2.service 2>&1 | tee -a "$LOG"
 

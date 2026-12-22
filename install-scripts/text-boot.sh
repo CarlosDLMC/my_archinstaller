@@ -276,8 +276,10 @@ def edit_assign(lines, var):
             lines[i] = m.group(1) + strip(m.group(2))
     return 'ok' if found else 'undefined'
 
-# rEFInd's refind_linux.conf: "label" "options" per line.
-REFIND_LINE = re.compile(r'^(\s*"[^"]*"\s+")([^"]*)("\s*)$')
+# rEFInd's refind_linux.conf: "label" "options" per line. Anything after the
+# options is left as it is: CachyOS's installer writes its single-user line as
+# "label" "options" single.
+REFIND_LINE = re.compile(r'^(\s*"[^"]*"\s+")([^"]*)("(?:\s.*)?)$')
 
 def edit_refind(lines, var):
     hit = False
@@ -458,14 +460,22 @@ report() {
   return 0
 }
 
+# A rebuild that failed in an earlier run is still owed: that run's edits are in
+# place, so nothing below would ask for it again. need_rebuild leaves the marker
+# as soon as something changed, so a run cut off before the rebuild counts too.
 _need_rebuild=false
+if [ -e "$INITRAMFS_PENDING" ]; then
+  echo "${NOTE} An earlier initramfs rebuild did not finish - it is done again below." | tee -a "$LOG"
+  _need_rebuild=true
+fi
+need_rebuild() { _need_rebuild=true; : > "$INITRAMFS_PENDING"; }
 
 # /etc/kernel/cmdline: what mkinitcpio builds a UKI's command line from, and
 # kernel-install writes loader entries from. First, because Limine's entry tool
 # falls back to it.
 tb_edit kcmdline /etc/kernel/cmdline
 report /etc/kernel/cmdline "$_st"
-[ "$_st" = removed ] && _need_rebuild=true
+[ "$_st" = removed ] && need_rebuild
 
 # Limine with its entry tool (CachyOS): the tool writes the kernel entries from
 # KERNEL_CMDLINE - in /etc/default/limine, or /etc/limine-entry-tool.conf and its
@@ -508,7 +518,7 @@ if [ -n "$_limine_conf" ] && command -v limine-entry-tool &>/dev/null; then
       "for $_lt_bad it would be \"$_after\" instead of \"$(cmdline_minus "${_lt_before[$_lt_bad]}")\" - the files were put back. Edit KERNEL_CMDLINE in /etc/default/limine by hand, then run: sudo limine-mkinitcpio"
   elif [ ${#_lt_changed[@]} -gt 0 ]; then
     for _f in "${_lt_changed[@]}"; do report "$_f" removed; done
-    _need_rebuild=true
+    need_rebuild
   else
     report "limine-entry-tool's command line" clean
   fi
@@ -634,8 +644,13 @@ elif mkinitcpio_has_hook kms; then
   if printf '%s\n' "$TB_DROPIN_BODY" > "$TB_TMP/dropin" \
      && sudo install -D -m 0644 -o root -g root "$TB_TMP/dropin" "$TB_DROPIN" 2>>"$LOG" \
      && ! mkinitcpio_has_hook kms; then
-    echo "${OK} The 'kms' hook is out of the initramfs ($TB_DROPIN) - the GPU driver now loads after the disk is unlocked." | tee -a "$LOG"
-    _need_rebuild=true
+    if mkinitcpio_array MODULES | grep -qx nvidia; then
+      # nvidia.sh lists its modules in MODULES, which load without the hook.
+      echo "${OK} The 'kms' hook is out of the initramfs ($TB_DROPIN). The NVIDIA driver still loads before the disk is unlocked: nvidia.sh puts its modules in the initramfs." | tee -a "$LOG"
+    else
+      echo "${OK} The 'kms' hook is out of the initramfs ($TB_DROPIN) - the GPU driver now loads after the disk is unlocked." | tee -a "$LOG"
+    fi
+    need_rebuild
   else
     sudo rm -f -- "$TB_DROPIN" 2>>"$LOG" || true
     echo "${ERROR} Could not take the 'kms' hook out of the initramfs (see $LOG). The boot still works; the screen just goes black for a moment during the password prompt." | tee -a "$LOG"
@@ -647,7 +662,7 @@ fi
 
 # Regenerate what carries the command line - Limine's entries
 # (limine-mkinitcpio) and UKIs - and the image without kms. Only when this run
-# changed one of them.
+# changed one of them, or an earlier one did and its rebuild failed.
 _rebuild_failed=false
 if [ "$_need_rebuild" = true ]; then
   if ! rebuild_initramfs "$LOG"; then

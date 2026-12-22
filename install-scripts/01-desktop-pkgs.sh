@@ -247,8 +247,8 @@ printf "\n%.0s" {1..1}
 # lands in .failed-packages, and services.sh (which keys resolved off
 # systemd-resolvconf being installed) never enables resolved either. A stock
 # archinstall + NetworkManager box has no openresolv, but netctl, openfortivpn
-# and some dhcpcd setups pull it in. Remove it up front when nothing needs it;
-# when something does, leave both alone and say so rather than break that.
+# and some dhcpcd setups pull it in. Remove it up front; what needs it gets the
+# same from systemd-resolvconf, which provides openresolv.
 if pacman -Qi openresolv &>/dev/null && ! pacman -Qi systemd-resolvconf &>/dev/null; then
   # LC_ALL=C: pacman localises its field names ("Requerido por", "Krävs av"), and
   # on a non-English system this came back empty - read as "nothing needs it".
@@ -258,8 +258,16 @@ if pacman -Qi openresolv &>/dev/null && ! pacman -Qi systemd-resolvconf &>/dev/n
     echo "${NOTE} openresolv is installed and conflicts with systemd-resolvconf - removing it first." | tee -a "$LOG"
     uninstall_package openresolv 2>&1 | tee -a "$LOG"
   else
-    echo "${WARN} openresolv is required by: ${_req}. systemd-resolvconf conflicts with it and will fail to install;" | tee -a "$LOG"
-    echo "${WARN} DNS stays on openresolv. Remove those packages and re-run if you want systemd-resolved." | tee -a "$LOG"
+    # Without dependency checks, as pacman itself does when you answer yes to
+    # the swap: pacman -R refuses while ${_req} is installed. Straight back in
+    # if the new one does not install, so that nothing is left without either.
+    echo "${NOTE} openresolv (required by: ${_req}) conflicts with systemd-resolvconf, which provides the same - swapping them." | tee -a "$LOG"
+    sudo pacman -Rdd --noconfirm openresolv 2>&1 | tee -a "$LOG"
+    install_package systemd-resolvconf "$LOG"
+    if ! pacman -T openresolv &>/dev/null; then
+      echo "${WARN} systemd-resolvconf did not install - putting openresolv back. DNS stays on it." | tee -a "$LOG"
+      sudo pacman -S --noconfirm --asdeps openresolv 2>&1 | tee -a "$LOG"
+    fi
   fi
 fi
 

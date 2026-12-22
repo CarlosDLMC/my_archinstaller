@@ -88,83 +88,8 @@ if [ ! -r "$PARENT_DIR/assets/ly/$_ly_flag-flag-animated-1080p.dur" ]; then
   _ly_flag="soviet"
 fi
 
-ly_install 644 "$PARENT_DIR/assets/ly/config.ini" /etc/ly/config.ini
-
 printf "${NOTE} Installing ly start script...\n"
 ly_install 755 "$PARENT_DIR/assets/ly/start.sh" /etc/ly/start.sh
-
-# Session list: mango. mangowm ships one session file, mango.desktop
-# (Exec=mango); mango.sh, which ran before this, removed any other desktop's.
-
-# Keep save.txt pointing at the same sessions.
-#
-# ly stores each user's last session as an INDEX into that list, not a name
-# (/etc/ly/save.txt, "user:N"). config.ini hides shell and xinitrc, and a
-# re-run may remove a session (mango.sh uninstalls an old desktop), so the
-# entries shift. ly clamps an out-of-range index to the LAST entry (main.zig:
-# @min(index, len - 1)), but the stale number stays in the file, and once more
-# sessions are ever installed it points at whatever happens to sit there. With
-# other sessions already installed, an index can land in range on the wrong
-# one straight away.
-#
-# So when the list changes, rewrite each index to the same session's new
-# position, and a session that no longer exists (shell, xinitrc, a removed
-# desktop) to mango's. An index already past the end of the list is stale whatever
-# happened - ly never corrects one it clamped - so it goes to mango too,
-# which on the next re-run also mends an old index that a running ly wrote
-# back (see below). Anything else is left exactly as it is, so a re-run on an
-# unchanged list writes nothing. The first line, the index of the last user,
-# is not touched.
-#
-# One caveat: a running ly holds the OLD list in memory and rewrites save.txt
-# from it at the next login. A preset run reboots before that happens; after
-# an interactive run, reboot before logging out and back in.
-_new_sessions=$(ly_sessions /etc/ly/config.ini)
-# An EMPTY list gets a warning of its own. config.ini hides shell and xinitrc,
-# so the list is now exactly the *.desktop files in /usr/share/wayland-sessions,
-# and the shell entry no longer guarantees there is at least one. ly 1.4.1
-# never checks for none: main.zig and UserList.zig take `len - 1` of the list
-# and the login reads items[current], so an empty one is undefined behaviour
-# in a release build, not a clean error on the login screen. mango.sh ran
-# before this script, so empty here means its session file is missing (a
-# failed install, or a package that renamed it) - say so while the log is
-# still being read, rather than at a login screen that misbehaves.
-if [ -n "$_new_sessions" ]; then
-  echo "${NOTE} ly's session list: $(echo "$_new_sessions" | paste -sd' ' -)" | tee -a "$LOG"
-else
-  echo "${WARN} ly has no sessions to offer: no /usr/share/wayland-sessions/*.desktop (is mangowm installed?). Log in on tty3 (Ctrl+Alt+F3) and fix that first." | tee -a "$LOG"
-fi
-if [ -n "$_old_sessions" ] && [ -n "$_new_sessions" ] && [ -s /etc/ly/save.txt ] && [ -r /etc/ly/save.txt ]; then
-  _saved=$(cat /etc/ly/save.txt)
-  _remapped=$(LY_OLD="$_old_sessions" LY_NEW="$_new_sessions" awk '
-    BEGIN {
-      same = (ENVIRON["LY_OLD"] == ENVIRON["LY_NEW"])
-      nold = split(ENVIRON["LY_OLD"], old, "\n")
-      n = split(ENVIRON["LY_NEW"], new, "\n")
-      fallback = 0
-      for (i = 1; i <= n; i++) {
-        at[new[i]] = i - 1
-        if (new[i] == "wayland:mango") fallback = i - 1
-      }
-    }
-    NR == 1 || !/^[^:]+:[0-9]+$/ { print; next }
-    {
-      user = $0; sub(/:[0-9]+$/, "", user)
-      k = substr($0, length(user) + 2) + 0
-      if (same && k < n) idx = k
-      else if (k < nold && (old[k + 1] in at)) idx = at[old[k + 1]]
-      else idx = fallback
-      print user ":" idx
-    }' <<<"$_saved")
-  if [ -n "$_remapped" ] && [ "$_remapped" != "$_saved" ]; then
-    if printf '%s\n' "$_remapped" | sudo tee /etc/ly/save.txt >/dev/null &&
-       [ "$(cat /etc/ly/save.txt 2>/dev/null)" = "$_remapped" ]; then
-      echo "${OK} Re-pointed /etc/ly/save.txt at the new session list: $(echo "$_remapped" | tail -n +2 | paste -sd' ' -)" | tee -a "$LOG"
-    else
-      echo "${WARN} Could not rewrite /etc/ly/save.txt - pick mango once on the login screen and ly remembers it." | tee -a "$LOG"
-    fi
-  fi
-fi
 
 # Which panel is this? Both the flag and the console font are cut for a
 # specific console grid, so both are chosen from the same measurement.
@@ -272,18 +197,98 @@ for _dur in "$PARENT_DIR"/assets/ly/*-flag-animated-"$_flag".dur; do
   ly_install 644 "$_dur" "/etc/ly/$_name-flag-animated.dur"
   ly_install 644 "$PARENT_DIR/assets/ly/$_name-flag-static-$_flag.dur" "/etc/ly/$_name-flag-static.dur"
 done
-# Point both dur_file_path lines (the live one and the commented-out
-# alternative) at the chosen flag. Whatever flag the repo config.ini names is
-# replaced, not just the Soviet one: flag-switch.sh rewrites that file too.
-sudo sed -i "s#^\([# ]*dur_file_path *= */etc/ly/\)[a-z]*-flag-#\1${_ly_flag}-flag-#" /etc/ly/config.ini
+printf "${NOTE} Installing custom soviet language...\n"
+ly_install 644 "$PARENT_DIR/assets/ly/lang/soviet.ini" /etc/ly/lang/soviet.ini
+
+# config.ini last, once every file it names is in place: the flags, start.sh and
+# the language. It used to go in first, so a copy that failed in between (a full
+# disk) left ly pointed at a flag that is not there.
+#
+# Both dur_file_path lines (the live one and the commented-out alternative) name
+# the chosen flag. Whatever flag the repo config.ini names is replaced, not just
+# the Soviet one: flag-switch.sh rewrites that file too.
+_ly_conf=$(mktemp)
+sed "s#^\([# ]*dur_file_path *= */etc/ly/\)[a-z]*-flag-#\1${_ly_flag}-flag-#" "$PARENT_DIR/assets/ly/config.ini" > "$_ly_conf"
+ly_install 644 "$_ly_conf" /etc/ly/config.ini
+rm -f "$_ly_conf"
 if grep -q "^dur_file_path *= */etc/ly/${_ly_flag}-flag-" /etc/ly/config.ini; then
   echo "${OK} ly will draw the ${SKY_BLUE}${_ly_flag}${RESET} flag. Switch later with flag-switch.sh." | tee -a "$LOG"
 else
   echo "${WARN} Could not point /etc/ly/config.ini at the ${_ly_flag} flag - ly keeps the one config.ini names." | tee -a "$LOG"
 fi
 
-printf "${NOTE} Installing custom soviet language...\n"
-ly_install 644 "$PARENT_DIR/assets/ly/lang/soviet.ini" /etc/ly/lang/soviet.ini
+# Session list: mango. mangowm ships one session file, mango.desktop
+# (Exec=mango); mango.sh, which ran before this, removed any other desktop's.
+
+# Keep save.txt pointing at the same sessions.
+#
+# ly stores each user's last session as an INDEX into that list, not a name
+# (/etc/ly/save.txt, "user:N"). config.ini hides shell and xinitrc, and a
+# re-run may remove a session (mango.sh uninstalls an old desktop), so the
+# entries shift. ly clamps an out-of-range index to the LAST entry (main.zig:
+# @min(index, len - 1)), but the stale number stays in the file, and once more
+# sessions are ever installed it points at whatever happens to sit there. With
+# other sessions already installed, an index can land in range on the wrong
+# one straight away.
+#
+# So when the list changes, rewrite each index to the same session's new
+# position, and a session that no longer exists (shell, xinitrc, a removed
+# desktop) to mango's. An index already past the end of the list is stale whatever
+# happened - ly never corrects one it clamped - so it goes to mango too,
+# which on the next re-run also mends an old index that a running ly wrote
+# back (see below). Anything else is left exactly as it is, so a re-run on an
+# unchanged list writes nothing. The first line, the index of the last user,
+# is not touched.
+#
+# One caveat: a running ly holds the OLD list in memory and rewrites save.txt
+# from it at the next login. A preset run reboots before that happens; after
+# an interactive run, reboot before logging out and back in.
+_new_sessions=$(ly_sessions /etc/ly/config.ini)
+# An EMPTY list gets a warning of its own. config.ini hides shell and xinitrc,
+# so the list is now exactly the *.desktop files in /usr/share/wayland-sessions,
+# and the shell entry no longer guarantees there is at least one. ly 1.4.1
+# never checks for none: main.zig and UserList.zig take `len - 1` of the list
+# and the login reads items[current], so an empty one is undefined behaviour
+# in a release build, not a clean error on the login screen. mango.sh ran
+# before this script, so empty here means its session file is missing (a
+# failed install, or a package that renamed it) - say so while the log is
+# still being read, rather than at a login screen that misbehaves.
+if [ -n "$_new_sessions" ]; then
+  echo "${NOTE} ly's session list: $(echo "$_new_sessions" | paste -sd' ' -)" | tee -a "$LOG"
+else
+  echo "${WARN} ly has no sessions to offer: no /usr/share/wayland-sessions/*.desktop (is mangowm installed?). Log in on tty3 (Ctrl+Alt+F3) and fix that first." | tee -a "$LOG"
+fi
+if [ -n "$_old_sessions" ] && [ -n "$_new_sessions" ] && [ -s /etc/ly/save.txt ] && [ -r /etc/ly/save.txt ]; then
+  _saved=$(cat /etc/ly/save.txt)
+  _remapped=$(LY_OLD="$_old_sessions" LY_NEW="$_new_sessions" awk '
+    BEGIN {
+      same = (ENVIRON["LY_OLD"] == ENVIRON["LY_NEW"])
+      nold = split(ENVIRON["LY_OLD"], old, "\n")
+      n = split(ENVIRON["LY_NEW"], new, "\n")
+      fallback = 0
+      for (i = 1; i <= n; i++) {
+        at[new[i]] = i - 1
+        if (new[i] == "wayland:mango") fallback = i - 1
+      }
+    }
+    NR == 1 || !/^[^:]+:[0-9]+$/ { print; next }
+    {
+      user = $0; sub(/:[0-9]+$/, "", user)
+      k = substr($0, length(user) + 2) + 0
+      if (same && k < n) idx = k
+      else if (k < nold && (old[k + 1] in at)) idx = at[old[k + 1]]
+      else idx = fallback
+      print user ":" idx
+    }' <<<"$_saved")
+  if [ -n "$_remapped" ] && [ "$_remapped" != "$_saved" ]; then
+    if printf '%s\n' "$_remapped" | sudo tee /etc/ly/save.txt >/dev/null &&
+       [ "$(cat /etc/ly/save.txt 2>/dev/null)" = "$_remapped" ]; then
+      echo "${OK} Re-pointed /etc/ly/save.txt at the new session list: $(echo "$_remapped" | tail -n +2 | paste -sd' ' -)" | tee -a "$LOG"
+    else
+      echo "${WARN} Could not rewrite /etc/ly/save.txt - pick mango once on the login screen and ly remembers it." | tee -a "$LOG"
+    fi
+  fi
+fi
 
 # Console font: scale the login screen to the panel
 #

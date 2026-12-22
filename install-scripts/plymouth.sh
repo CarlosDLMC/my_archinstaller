@@ -492,9 +492,10 @@ def edit_limine_tool(text, var):
 
 # rEFInd's refind_linux.conf, next to the kernel: one boot option per line, a
 # quoted label and the quoted command line ("Boot" "root=UUID=... rw"). Each line
-# in that form gets the word at the end of its second field; comments and
-# anything else stay as they are.
-REFIND_LINE = re.compile(r'^(\s*"[^"]*"\s+")([^"]*)("\s*)$')
+# in that form gets the word at the end of its second field; what follows it
+# (CachyOS's "label" "options" single), comments and anything else stay as they
+# are.
+REFIND_LINE = re.compile(r'^(\s*"[^"]*"\s+")([^"]*)("(?:\s.*)?)$')
 
 def refind_options(lines):
     return [m.group(2) for m in (REFIND_LINE.match(l) for l in lines if not comment(l)) if m]

@@ -57,7 +57,9 @@ prebuilt kernel module (`linux-cachyos-nvidia-open`) on it. `nvidia.sh` sees
 that and keeps it instead of installing `nvidia-open-dkms`, which would
 conflict with it. That package covers one kernel, so any other installed kernel
 without a module (a `linux-cachyos-lts` fallback, say) gets its own matching
-prebuilt package (`linux-cachyos-lts-nvidia-open`). The rest of the NVIDIA setup
+prebuilt package (`linux-cachyos-lts-nvidia-open`). On a GTX 9xx or 10xx, which the
+open module does not support, it is taken out and the 580xx branch goes in instead.
+The rest of the NVIDIA setup
 (mkinitcpio modules, modeset options, nouveau blacklist) runs the same either way. The NVIDIA environment
 variables (written at login by `hypr/scripts/MachineConf.sh` into mango's `state/machine.conf`)
 turn themselves on when every GPU in the
@@ -1162,8 +1164,8 @@ original, so the cuts stay downscales) at the heights in the table and re-run:
 
 ### Limine boot menu theme
 
-CachyOS installs Limine bare: the pretty menu on the live ISO is GRUB with the
-CachyOS GRUB theme, not Limine. `assets/limine/` carries a theme for the installed
+CachyOS's installer writes a Limine theme of its own into `limine.conf`; Arch's
+leaves the menu bare. `assets/limine/` carries a theme for the installed
 Limine: `limine-wallpaper.png` (a 3840x2160 KGB server-hall render with the terminals
 switched off, upscaled from a 1280x720 Grok render with Real-ESRGAN; Limine scales it
 to the screen) and `theme.conf`, the global options that
@@ -1187,8 +1189,10 @@ booting the default after a countdown. This is one of the two places the repo ed
 bootloader config (the other is the `splash` word [Plymouth](#boot-splash-plymouth)
 adds), added knowingly on 2026-09-13; the safeguards are a backup kept
 as `limine.conf.pre-theme` (a record, not a restore point - see the revert note
-below), an edit confined to the marked block plus the `timeout:`
-line, a before/after comparison of the OS entries that aborts the write if they
+below), an edit confined to the marked block, the `timeout:` line and another
+theme's `wallpaper:`, `term_background_bright:` and `term_foreground_bright:` lines
+(commented out: Limine picks one of all the wallpapers it finds at random at each
+boot), a before/after comparison of the OS entries that aborts the write if they
 differ, and a re-enroll when `ENABLE_ENROLL_LIMINE_CONFIG` is on. That setting
 is read from `/etc/default/limine` only, the one place `limine-entry-tool` takes it
 from (it blanks the value after reading `/etc/limine-entry-tool.conf` and its
@@ -1201,6 +1205,8 @@ sudo cp assets/limine/limine-wallpaper.png /boot/limine-wallpaper.png   # /boot 
 sudo cp /boot/limine.conf /boot/limine.conf.pre-theme
 cat assets/limine/theme.conf <(sudo cat /boot/limine.conf) | sudo tee /boot/limine.conf.new >/dev/null && sudo mv /boot/limine.conf.new /boot/limine.conf
 sudo sed -i 's/^timeout: .*/timeout: no/' /boot/limine.conf
+# Then delete any other `wallpaper:` line below the theme block and above the first
+# "/" entry: with two, Limine shows one of them at random.
 # Enrolled config (ENABLE_ENROLL_LIMINE_CONFIG=yes in /etc/default/limine)? Then
 # the new hash must be enrolled, or Limine refuses the edited file at boot:
 grep -qE '^\s*ENABLE_ENROLL_LIMINE_CONFIG\s*=\s*"?yes' /etc/default/limine 2>/dev/null && sudo limine-enroll-config
@@ -1215,7 +1221,8 @@ its box frame around the entries; that is part of the program, not the theme.
 
 Revert it with `./install-scripts/limine.sh --revert`. That takes the marked block
 out of the *current* limine.conf, puts back the `timeout:` line from before the
-theme (recorded inside the block when it was written), and removes the wallpaper.
+theme (recorded inside the block when it was written) and the lines it had commented
+out, and removes the wallpaper.
 Do not copy `limine.conf.pre-theme` back instead: it is the first-ever backup, and
 on CachyOS every entry carries a BLAKE2 hash (`ENABLE_VERIFICATION=yes` in
 `/etc/limine-entry-tool.conf`). After the next kernel or initramfs update those
@@ -1680,6 +1687,8 @@ private and LAN addresses, so containers still reach each other). A split tunnel
 (one subnet: a work or home LAN) gets none - it would cut everything else off -
 and the script lists which configs got one. Re-running it is safe: it removes
 its own lines before adding them again. It re-runs itself through `sudo`.
+Configs that got their lines before 2026-12-22 need one re-run: a chain left over
+from an earlier tunnel made those fail to come up, with the network blocked.
 
 If a tunnel dies without taking its killswitch rule down, nothing gets out at
 all. Then use:
@@ -2429,8 +2438,10 @@ Which driver gets installed depends on the GPU's generation, which
 
 The open modules only bind to Turing and newer. They used to be installed for
 every NVIDIA card, so a GTX 1060 rebooted with a module that never loaded *and*
-nouveau blacklisted — no GPU driver at all. With several NVIDIA GPUs the oldest
-one decides.
+nouveau blacklisted — no GPU driver at all. On a Maxwell, Pascal or Volta card
+`nvidia.sh` therefore also takes out an open or newer driver that is already
+installed (archinstall's NVIDIA choice puts one there), which would otherwise block
+the 580xx packages. With several NVIDIA GPUs the oldest one decides.
 
 `nvidia.sh` then checks that every installed kernel actually has an NVIDIA
 module (`modinfo -k <kver> nvidia`), because a DKMS build that fails inside

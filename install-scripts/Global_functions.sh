@@ -92,6 +92,12 @@ record_checksum_failure() {
 # install.sh per run and read by 02-Final-Check.sh as an outcome failure.
 INITRAMFS_FAILED_MANIFEST="Install-Logs/.initramfs-failures"
 
+# Here from the moment a change needs a new initramfs until a rebuild succeeds.
+# NOT truncated by install.sh, unlike the list above: a script that rebuilds only
+# after changing something (text-boot.sh) found everything already changed on a
+# re-run, skipped the rebuild that had failed and called it done.
+INITRAMFS_PENDING="Install-Logs/.initramfs-pending"
+
 # Packages allowed to rebuild with integrity verification off. See the file
 # itself for what that means and what to check before adding a name.
 CHECKSUM_SKIP_LIST="install-scripts/checksum-skip.conf"
@@ -430,9 +436,10 @@ install_package_f() {
 }
 
 
-# The HOOKS mkinitcpio will actually use, one per line. With a file argument,
-# that file on its own - what a preset's ALL_config=/default_config= makes it
-# read (mkinitcpio -c skips the drop-ins).
+# The HOOKS (or, with mkinitcpio_array, another array: MODULES) mkinitcpio will
+# actually use, one per line. With a file argument, that file on its own - what
+# a preset's ALL_config=/default_config= makes it read (mkinitcpio -c skips the
+# drop-ins).
 #
 # Read exactly the way mkinitcpio 42 reads it, not grepped and not sourced file
 # by file. It joins /etc/mkinitcpio.conf and every /etc/mkinitcpio.conf.d/*.conf
@@ -448,8 +455,9 @@ install_package_f() {
 # `HOOKS+=(plymouth)` in a drop-in, so ucode.sh told people to add a microcode
 # initrd line to an entry that already had the hook, and plymouth="auto"
 # resolved to OFF on a system that had plymouth set up.
-mkinitcpio_hooks() {
-  local conf="${1:-}" d=/etc/mkinitcpio.conf.d f
+mkinitcpio_hooks() { mkinitcpio_array HOOKS "${1:-}"; }
+mkinitcpio_array() { # HOOKS|MODULES [config file]
+  local conf="${2:-}" d=/etc/mkinitcpio.conf.d f
   {
     if [ -n "$conf" ]; then
       cat -- "$conf" 2>/dev/null || sudo -n cat -- "$conf" 2>/dev/null
@@ -465,13 +473,30 @@ mkinitcpio_hooks() {
       fi
     fi
   } | bash -c 'source /dev/stdin >/dev/null 2>&1 || exit 1
-               read -ra _h <<< "${HOOKS[*]}"
-               printf "%s\n" "${_h[@]}"' 2>/dev/null
+               declare -n _a="$1"
+               read -ra _h <<< "${_a[*]}"
+               printf "%s\n" "${_h[@]}"' _ "$1" 2>/dev/null
 }
 
 # Is <hook> in the HOOKS mkinitcpio will actually use? [config file] as above.
 mkinitcpio_has_hook() {
   mkinitcpio_hooks "${2:-}" | grep -qx -- "$1"
+}
+
+# Does kernel <kver> have an NVIDIA module that can drive a card of <tier>
+# (nvidia_detect.sh)? For Maxwell, Pascal and Volta (580xx) that is only NVIDIA's
+# closed module, 580 or older: the open one (a GPL licence) and every later
+# branch leave them alone. "A module exists" was the whole test before, so a
+# GTX 10xx on the nvidia-open that archinstall had put there passed it, and
+# booted with that and no nouveau either.
+nvidia_module_fits() { # kver tier
+  local _lic _ver
+  modinfo -k "$1" -n nvidia &>/dev/null || return 1
+  [ "${2:-}" = 580xx ] || return 0
+  _lic=$(modinfo -k "$1" -F license nvidia 2>/dev/null | head -n 1)
+  _ver=$(modinfo -k "$1" -F version nvidia 2>/dev/null | head -n 1)
+  _ver="${_ver%%.*}"
+  [[ "$_lic" != *GPL* && "$_ver" =~ ^[0-9]+$ ]] && [ "$_ver" -le 580 ]
 }
 
 # Where is limine.conf? Prints the first one found and returns 0, or prints
@@ -567,12 +592,14 @@ rebuild_initramfs() {
     gen=(dracut-rebuild)
   fi
   if [ ${#gen[@]} -eq 0 ]; then
+    : > "$INITRAMFS_PENDING"
     echo "${ERROR} No initramfs generator found (limine-mkinitcpio, mkinitcpio, booster, dracut-rebuild) - rebuild it by hand." | tee -a "$log"
     echo "$(basename "$0")" >> "$INITRAMFS_FAILED_MANIFEST"
     return 1
   fi
   local out rc
   out=$(mktemp)
+  : > "$INITRAMFS_PENDING"
   sudo "${gen[@]}" 2>&1 | tee -a "$log" "$out"
   rc=${PIPESTATUS[0]}
   # limine-mkinitcpio exits 0 even when a kernel's image was NOT built or NOT
@@ -607,6 +634,7 @@ rebuild_initramfs() {
   # recorded before it - in this run or an earlier one. Without this, a failed
   # rebuild stayed "failed" through every later successful re-run.
   : > "$INITRAMFS_FAILED_MANIFEST"
+  rm -f "$INITRAMFS_PENDING"
 }
 
 # The original of a boot config file, kept ONCE: keep_original <file> <suffix>

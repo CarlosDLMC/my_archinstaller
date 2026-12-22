@@ -71,9 +71,12 @@ igpu_count=${#graphics[@]}
 # script runs on its own.
 nvidia_selected=false
 if grep -qi 'nvidia' <<< "$gpu_info"; then
-  if [[ " ${INSTALL_SELECTED_OPTIONS:-} " == *" nvidia "* ]] || pacman -T nvidia-utils &>/dev/null; then
+  if [[ " ${INSTALL_SELECTED_OPTIONS:-} " == *" nvidia "* ]]; then
     nvidia_selected=true
     printf "\n${NOTE} Detected ${SKY_BLUE}NVIDIA${RESET} graphics: nvidia.sh installs its driver.\n" | tee -a "$LOG"
+  elif pacman -T nvidia-utils &>/dev/null; then
+    nvidia_selected=true
+    printf "\n${NOTE} Detected ${SKY_BLUE}NVIDIA${RESET} graphics: NVIDIA's own driver is already installed, and nvidia is not selected - left as it is.\n" | tee -a "$LOG"
   else
     printf "\n${NOTE} Detected ${SKY_BLUE}NVIDIA${RESET} graphics, staying on nouveau: adding its Vulkan driver (NVK).\n" | tee -a "$LOG"
     graphics+=(vulkan-nouveau lib32-vulkan-nouveau)

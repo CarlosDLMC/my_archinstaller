@@ -72,6 +72,38 @@ for _moddir in /usr/lib/modules/*/; do
   kbases+=("$(cat "$_moddir/pkgbase")")
 done
 
+# A driver this card cannot use, already installed: archinstall's "Nvidia (open
+# kernel module)" on a GTX 9xx/10xx. The open module and every branch after 580
+# leave Maxwell, Pascal and Volta alone, yet the module was "already there", so
+# it was kept, and nouveau blacklisted on top: no GPU driver at the next boot.
+# Only the legacy branch packages (nvidia-580xx-*, linux-cachyos-nvidia-580xx)
+# stay. The others go first, with the utils that belong to them: the 580xx
+# packages conflict with both, and --noconfirm answers "Remove nvidia-utils?"
+# with no. Without dependency checks, like pipewire.sh's jack2 swap: what needs
+# nvidia-utils gets it from nvidia-580xx-utils right after. Nothing is lost if
+# that build then fails: nothing taken out here could drive the card.
+if [ "$tier" = 580xx ]; then
+  _wrong=()
+  for _p in $(pacman -Qqs nvidia 2>/dev/null || true); do
+    case "$_p" in *-[0-9]*xx | *-[0-9]*xx-*) continue ;; esac
+    case "$_p" in
+      nvidia-utils | lib32-nvidia-utils | nvidia-settings | opencl-nvidia | lib32-opencl-nvidia)
+        _wrong+=("$_p") ;;
+      *)
+        if COLUMNS= LC_ALL=C pacman -Qi "$_p" 2>/dev/null | grep -qE '^Provides *:.*NVIDIA-MODULE'; then
+          _wrong+=("$_p")
+        fi ;;
+    esac
+  done
+  if [ ${#_wrong[@]} -ne 0 ]; then
+    echo "${NOTE} The installed NVIDIA driver (${_wrong[*]}) does not support this GPU - replacing it with the 580xx branch." | tee -a "$LOG"
+    sudo pacman -Rdd --noconfirm "${_wrong[@]}" 2>&1 | tee -a "$LOG"
+    if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+      echo "${ERROR} Could not remove ${_wrong[*]} - the 580xx packages conflict with them. Remove them by hand, then re-run ${SCRIPT_DIR}/nvidia.sh." | tee -a "$LOG"
+    fi
+  fi
+fi
+
 # A prebuilt module package may already be installed. CachyOS's installer
 # (chwd) puts `linux-cachyos-nvidia-open` on NVIDIA machines; it provides
 # NVIDIA-MODULE, and the dkms packages conflict with that, so under --noconfirm
@@ -88,7 +120,7 @@ if pacman -T NVIDIA-MODULE >/dev/null 2>&1; then
   done
 fi
 
-has_module() { modinfo -k "$1" -n nvidia &>/dev/null; }
+has_module() { nvidia_module_fits "$1" "$tier"; }
 
 # nvidia-utils ships /usr/lib/modprobe.d/nvidia-utils.conf, and the 580xx branch
 # nvidia-580xx-utils.conf, and both start with "blacklist nouveau". Every path
@@ -151,16 +183,23 @@ if [ -n "$prebuilt" ]; then
   fi
   for i in "${!kvers[@]}"; do
     has_module "${kvers[$i]}" && continue
-    if [ -n "$suffix" ]; then
-      _want="${kbases[$i]}-${suffix}"
-    elif [ "${kbases[$i]}" = linux ]; then
-      _want="$flavour"
+    # Both names where there is a suffix: an Arch kernel next to a CachyOS one
+    # (linux-lts beside linux-cachyos) has its module under Arch's name.
+    _wants=()
+    [ -z "$suffix" ] || _wants+=("${kbases[$i]}-${suffix}")
+    if [ "${kbases[$i]}" = linux ]; then
+      _wants+=("${suffix:-$flavour}")
     else
-      _want="$flavour-${kbases[$i]#linux-}"
+      _wants+=("${suffix:-$flavour}-${kbases[$i]#linux-}")
     fi
-    if pacman -Si "$_want" &>/dev/null; then
+    _want=""
+    for _w in "${_wants[@]}"; do
+      if pacman -Si "$_w" &>/dev/null; then _want="$_w"; break; fi
+    done
+    if [ -n "$_want" ]; then
       install_package "$_want" "$LOG"
     else
+      _want="${_wants[0]}"
       echo "${ERROR} Kernel ${kbases[$i]} (${kvers[$i]}) has no NVIDIA module, and there is no prebuilt ${_want:-package} for it." | tee -a "$LOG"
       echo "${NOTE} ${dkms_pkg} would conflict with ${prebuilt}, so this needs a decision by hand." | tee -a "$LOG"
     fi
@@ -296,18 +335,12 @@ nv_modules=(nvidia nvidia_modeset nvidia_uvm nvidia_drm)
 # files instead (and verify each one on its own).
 custom_confs=$(sed -nE 's/^\s*[A-Za-z_]*config=["\x27]?([^"\x27 ]+)["\x27]?.*/\1/p' /etc/mkinitcpio.d/*.preset 2>/dev/null | sort -u)
 
-effective_modules() {
-  # $1: a config file used on its own (-c), or empty for the default layout.
-  if [ -n "$1" ]; then
-    bash -c 'source "$1" 2>/dev/null; printf "%s\n" "${MODULES[@]}"' _ "$1" 2>/dev/null
-  else
-    bash -c 'source /etc/mkinitcpio.conf 2>/dev/null
-             for f in /etc/mkinitcpio.conf.d/*.conf; do [ -f "$f" ] && source "$f"; done
-             printf "%s\n" "${MODULES[@]}"' 2>/dev/null
-  fi
-}
+# mkinitcpio_array (Global_functions.sh) joins the files the way mkinitcpio does.
+# Sourcing them one by one, as this did, passed a drop-in glued onto a file with
+# no final newline - a syntax error for mkinitcpio, and no image at all.
 modules_present() {
-  local have; have=$(effective_modules "${1:-}")
+  # $1: a config file used on its own (-c), or empty for the default layout.
+  local have; have=$(mkinitcpio_array MODULES "${1:-}") || true
   for m in "${nv_modules[@]}"; do grep -qx "$m" <<< "$have" || return 1; done
 }
 
@@ -316,7 +349,8 @@ if [ -z "$custom_confs" ]; then
     echo "Nvidia modules already in the initramfs MODULES" 2>&1 | tee -a "$LOG"
   else
     sudo mkdir -p /etc/mkinitcpio.conf.d
-    echo "MODULES+=(${nv_modules[*]})" | sudo tee /etc/mkinitcpio.conf.d/99-nvidia.conf >/dev/null
+    # An empty line first: the file before it may end without a newline.
+    printf '\nMODULES+=(%s)\n' "${nv_modules[*]}" | sudo tee /etc/mkinitcpio.conf.d/99-nvidia.conf >/dev/null
     if modules_present; then
       echo "${OK} Nvidia modules added via /etc/mkinitcpio.conf.d/99-nvidia.conf" | tee -a "$LOG"
     else

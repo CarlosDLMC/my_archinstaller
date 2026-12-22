@@ -2,6 +2,23 @@
 
 ## December 2026
 
+Fixed (2026-12-22, review of the whole installer):
+
+- VPN killswitch: `wg-quick up` could fail with the network left blocked. Its hooks run under `set -e`, and `iptables -N` fails when the FORWARD chain is still there from an earlier tunnel - after the OUTPUT rule had gone in. Every command that may fail harmlessly now says so, `vpn-recover` always removes a leftover chain, and after a failed start it takes out what that start had added. Configs already in `/etc/wireguard` need `sudo add-wireguard-killswitch-to-configs` once more
+- `text-boot.sh`: a re-run after a failed initramfs rebuild found nothing left to change, skipped the rebuild and reported success. `Install-Logs/.initramfs-pending` stays until a rebuild succeeds, and the final check reads it. With the NVIDIA modules in the initramfs it no longer says the GPU driver loads after the disk is unlocked
+- `text-boot.sh`, `plymouth.sh`: a rEFInd line with a word after the options (CachyOS's `"label" "options" single`) was skipped
+- `nvidia.sh`: a GTX 9xx/10xx with an open or newer NVIDIA driver already installed kept it, and nouveau was blacklisted next to it: no GPU driver. It is replaced with the 580xx branch, and a module counts only when it can drive the card (`nvidia_module_fits`, also in the final check). `99-nvidia.conf` starts with an empty line, `MODULES` is read the way mkinitcpio joins its files, and a second, Arch kernel beside a CachyOS one gets Arch's module package
+- `graphics.sh`, `install.sh`: the messages for an NVIDIA card nobody selected a driver for, and for a Kepler card with `nvidia-utils` installed, say what is true
+- `copy.sh`: a single file (shell files, `~/.local/bin`, `~/.local/share`, mimeapps, drop-ins, herdr, LibreWolf) was overwritten even when its backup had failed, and a failed copy was not reported. All go through `deploy_file`, and `copy_failed` is no longer emptied half-way. mango's whole `state/` comes back after a re-run, not only the tab tint, and saved monitor profiles, a video wallpaper's frame or a home directory with a space no longer cause a backup on every run
+- `herdr.sh`: an outdated Claude Code integration is updated, not only a missing one installed, and `~/.claude` is made first
+- `limine.sh`: another theme's `wallpaper:` line (CachyOS's installer writes one) is commented out while ours is in - Limine picks among them at random. `--revert` puts it back
+- Wi-Fi/cable hook: airplane mode survives a reboot with the cable in. `wifi-wired-toggle.service` records it as the machine goes down
+- Bar, Wi-Fi card: a second password after a wrong one goes into the profile the first try saved, and networks whose profile name has a `:` count as saved
+- `ly.sh`, `ly_config.sh`: archinstall's `ly@tty1` is disabled, and `config.ini` goes in after the files it names. The final check looks for both
+- `thp.sh` on a kernel without huge pages, `hackbgrt.sh` with Windows on two disks: no longer failures that stop the reboot. The HackBGRT download gives up when it stalls
+- `01-desktop-pkgs.sh`: openresolv is swapped for systemd-resolvconf also when something depends on it
+- `initial-boot.sh`: the wallpaper path is quoted. `verify-before-transfer.sh` covers mango, rofi, satty, omawrite and omacut; the final check covers the agent-order and git-changes plugins
+
 Fixed (2026-12-11, bug hunt - the installer):
 
 - `pkgbuilds/rofi`, `rofi-ondemand.sh`: fresh installs had stopped getting the patched rofi. The repos moved to rofi 2.1.2 (Arch 2.1.2-1, CachyOS 2.1.2-1.1), newer than the vendored 2.0.0-7, and the script kept any stock rofi at least that new with only a NOTE. The six patches are rebased onto 2.1.2 as 2.1.2-2, above both repos. 2.1 turned click-to-exit on for Wayland, which would have closed the launcher on the click that gives a file opened beside it the keyboard, so `keyboard-on-demand.patch` turns it off in on-demand mode, and `keep-list.patch` frees 2.1's entry lists with `script_mode_free_entry_list`

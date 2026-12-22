@@ -229,8 +229,13 @@ done
 # Reports Claude Code's session id to herdr so conversations resume into their
 # native sessions after a server restart. Writes ~/.claude/hooks/ and adds a
 # SessionStart hook to ~/.claude/settings.json; it is a no-op outside herdr.
+#
+# "outdated" too, not only "not installed": a newer herdr ships a newer hook, and
+# until it is put in, herdr goes on with the old one. The folder first: herdr
+# refuses without it, and Claude Code only makes it at its first start.
 if command -v claude >/dev/null 2>&1; then
-  if "$BIN" integration status 2>/dev/null | grep -q '^claude: not installed'; then
+  mkdir -p "$HOME/.claude"
+  if "$BIN" integration status 2>/dev/null | grep -qE '^claude: (not installed|outdated)'; then
     "$BIN" integration install claude >>"$LOG" 2>&1 \
       && echo "${OK} Herdr claude integration installed." | tee -a "$LOG" \
       || echo "${WARN} Herdr claude integration failed - see $LOG" | tee -a "$LOG"
