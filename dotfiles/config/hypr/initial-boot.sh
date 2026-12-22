@@ -51,7 +51,7 @@ if [ ! -f "$HOME/.config/hypr/.initial_startup_done" ]; then
 	# unapplied, and the marker made sure it was never tried again.
 	setup_ok=true
 	if [ -f "$wallpaper" ]; then
-		wallust run -s $wallpaper > /dev/null || setup_ok=false
+		wallust run -s "$wallpaper" > /dev/null || setup_ok=false
 		# see RofiContrast.py - readable rofi text for whatever slots this
 		# wallpaper produced; must follow wallust, never run as its hook.
 		"$HOME/.config/hypr/scripts/RofiContrast.py" || true
@@ -67,7 +67,7 @@ if [ ! -f "$HOME/.config/hypr/.initial_startup_done" ]; then
 		# awww-daemon does not fork: `query || daemon && img` would block here forever
 		# when the daemon is not up yet. Start it in the background, then set the image.
 		awww query >/dev/null 2>&1 || { awww-daemon --format argb >/dev/null 2>&1 & sleep 0.5; }
-		$awww $wallpaper $effect
+		$awww "$wallpaper" $effect
 	    "$scriptsDir/WallustSwww.sh" > /dev/null 2>&1 & 
 	fi
      

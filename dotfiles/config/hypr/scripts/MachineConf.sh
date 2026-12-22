@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Write ~/.config/mango/state/machine.conf: the settings that depend on the
 # machine. mango's config has no conditions, so what the Hyprland Lua config
-# decided on every load is decided here, at login (startup.conf) and by the
-# installer (copy.sh). The file is only rewritten when its content changes -
+# decided on every load is decided here, at login (startup.conf); copy.sh keeps
+# the file over a re-run. The file is only rewritten when its content changes -
 # mango reloads its config whenever a sourced file does.
 #
 #  - Laptop keys (laptop.conf): when there is a battery or the DMI chassis is

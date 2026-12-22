@@ -76,8 +76,17 @@ if ! sudo mkdir -p "$(dirname "$HOOK")" || ! sudo tee "$HOOK" >/dev/null <<'HOOK
 # The off is NetworkManager's own radio setting. The kernel's soft block is left
 # to airplane mode (AirplaneMode.sh, the laptop's Wi-Fi key): NetworkManager
 # copies its setting into that block, so the block is put back as it was.
+#
+# At a boot that block says nothing: NetworkManager has just copied its own "off"
+# into it. So airplane mode is recorded as the machine goes down ("stop", while
+# the block still means it), and the boot leaves the block on if it was. SETTLED:
+# the block is the user's again, NetworkManager's copy has been dealt with.
 MARK=/var/lib/wifi-wired-toggle/radio-off
+AIRPLANE=/var/lib/wifi-wired-toggle/airplane
+SETTLED=/run/wifi-wired-toggle.settled
 STATE=/var/lib/NetworkManager/NetworkManager.state
+
+blocked() { rfkill list wifi | grep -q 'Soft blocked: yes'; }
 
 case "$2" in
 up|down|pre-down)
@@ -96,12 +105,30 @@ up|down|pre-down)
     "") [ "$2" = up ] && exit 0 ;;
     *) exit 0 ;;
     esac ;;
+stop)
+    if [ -e "$SETTLED" ]; then
+        if [ -e "$MARK" ] && blocked; then : > "$AIRPLANE"; else rm -f "$AIRPLANE"; fi
+        rm -f "$SETTLED"
+    fi
+    exit 0 ;;
 boot)
+    # Not turned off by this script: any block now is the user's.
+    if [ ! -e "$MARK" ]; then
+        rm -f "$AIRPLANE"
+        : > "$SETTLED"
+        exit 0
+    fi
     nm-online -s -q -t 60
-    [ -e "$MARK" ] || exit 0
     # NetworkManager starts with the block copied from its setting, here this
-    # script's off and not airplane mode.
-    rfkill unblock wifi
+    # script's off - and airplane mode only if that was on at the shutdown.
+    if [ -e "$AIRPLANE" ]; then
+        rfkill block wifi
+    elif [ -e "$MARK" ]; then
+        rfkill unblock wifi
+    fi
+    rm -f "$AIRPLANE"
+    : > "$SETTLED"
+    [ -e "$MARK" ] || exit 0
     # A cable left in over a shutdown can be slow to come back: on the T480
     # this was written on, its link came up as late as a minute and a half
     # after NetworkManager's startup, and its address 45 s after the link.
@@ -125,7 +152,6 @@ esac
 # NetworkManager ignores radio changes then.
 case "$(nmcli -t -f STATE general)" in asleep|"network off") exit 0 ;; esac
 
-blocked() { rfkill list wifi | grep -q 'Soft blocked: yes'; }
 # The mark goes once NetworkManager has taken the on: asleep, it ignores one
 # and still answers success.
 taken() { grep -qx WirelessEnabled=true "$STATE" 2>/dev/null && rm -f "$MARK"; }
@@ -166,24 +192,29 @@ if sudo tee "$UNIT" >/dev/null <<'UNIT_EOF'
 # Installed by my_archinstaller (install-scripts/wifi_wired_toggle.sh).
 #
 # Runs the cable hook /etc/NetworkManager/dispatcher.d/70-wifi-wired-toggle
-# whenever NetworkManager starts (at boot, or a restart), when its marker says
-# it turned the radio off. NetworkManager keeps the radio off across a reboot,
-# and a boot without the cable sends the hook no ethernet event, so the Wi-Fi
-# would stay off. With the cable in, the hook lifts the soft block that
+# whenever NetworkManager starts (at boot, or a restart); it does nothing unless
+# its marker says it turned the radio off. NetworkManager keeps the radio off
+# across a reboot, and a boot without the cable sends the hook no ethernet event,
+# so the Wi-Fi would stay off. With the cable in, the hook lifts the soft block that
 # NetworkManager sets as it starts, which would otherwise read as airplane mode.
+# As NetworkManager stops, the hook records whether airplane mode was on, so that
+# the next start does not lift it.
 [Unit]
 Description=Turn Wi-Fi back on at boot if the cable hook turned it off
 After=NetworkManager.service
 # A NetworkManager restart while the hook still waits restarts it too: the new
 # start sets the block again.
 PartOf=NetworkManager.service
-ConditionPathExists=/var/lib/wifi-wired-toggle/radio-off
 
 [Service]
 # Not oneshot, so the boot does not wait for it: the hook waits for
 # NetworkManager's startup and for a slow cable itself, a few minutes at most.
 Type=exec
 ExecStart=/etc/NetworkManager/dispatcher.d/70-wifi-wired-toggle none boot
+# Stays active once the hook is done, so that the stop runs: before
+# NetworkManager's own (After= above), with the block still as the user left it.
+RemainAfterExit=yes
+ExecStop=/etc/NetworkManager/dispatcher.d/70-wifi-wired-toggle none stop
 
 [Install]
 # Started with NetworkManager, also when it is restarted.
