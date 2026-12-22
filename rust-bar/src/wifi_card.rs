@@ -80,17 +80,17 @@ fn scan(app: &mut App) {
 }
 
 /// The saved Wi-Fi profiles' 802-11-wireless.ssid values, not their names:
-/// one nmcli for all of them, by UUID. A name with ':' or '\' comes out of
-/// `nmcli -t` escaped and would not split right: those profiles are left
-/// out.
+/// one nmcli for all of them, by UUID. The names are not asked for (one with
+/// ':' or '\' comes escaped), and -e no leaves such an SSID as the scan's
+/// split_terse gives it.
 pub fn load_saved(app: &mut App) {
-    app.spawn("wifi-saved", &["nmcli", "-t", "-f", "NAME,UUID,TYPE", "connection", "show"], |app, d| {
-        let uuids: Vec<&str> = d.stdout.lines().filter(|l| l.ends_with(":802-11-wireless") && !l.contains('\\')).filter_map(|l| l.split(':').nth(1)).collect();
+    app.spawn("wifi-saved", &["nmcli", "-t", "-f", "UUID,TYPE", "connection", "show"], |app, d| {
+        let uuids: Vec<&str> = d.stdout.lines().filter_map(|l| l.strip_suffix(":802-11-wireless")).collect();
         if uuids.is_empty() {
             app.svc.wifi_card.saved.clear();
             return;
         }
-        let mut argv = vec!["nmcli", "-g", "802-11-wireless.ssid", "connection", "show"];
+        let mut argv = vec!["nmcli", "-e", "no", "-g", "802-11-wireless.ssid", "connection", "show"];
         for u in uuids {
             argv.extend(["uuid", u]);
         }
@@ -298,8 +298,10 @@ fn try_connect(app: &mut App, ssid: &str, security: &str) {
 /// ПОДКЛЮЧИТЬ (or Return in the field): nothing while a connect runs, the
 /// password and the view stay. The password goes to nmcli on its stdin, not
 /// on its command line, where any process can read it: a new network's to
-/// nmcli's prompt (--ask), a saved one's into its profile first
-/// (SAVED_CONNECT). --ask also makes nmcli register a polkit agent of its
+/// nmcli's prompt (--ask), a saved one's into its profile first.
+/// SAVED_CONNECT tells the two apart itself: `saved` was read when the card
+/// opened, and a first try with a wrong password has saved a profile since.
+/// --ask also makes nmcli register a polkit agent of its
 /// own, reading the same stdin: fine, as a wheel user in a local session is
 /// never asked to authenticate for this (NetworkManager's polkit rules).
 fn connect_with_password(app: &mut App) {
@@ -311,20 +313,15 @@ fn connect_with_password(app: &mut App) {
         return;
     }
     let (ssid, input) = (w.selected_ssid.clone(), password_input(&w.password));
-    let saved = w.saved.contains(&ssid);
     let w = &mut app.svc.wifi_card;
     w.password_mode = false;
     w.slow_ssid.clear();
     clear_password(w);
-    if saved {
-        run_connect(app, &["sh", "-c", SAVED_CONNECT, "sh", &ssid], Some(&input));
-    } else {
-        run_connect(app, &["nmcli", "--ask", "device", "wifi", "connect", &ssid], Some(&input));
-    }
+    run_connect(app, &["sh", "-c", SAVED_CONNECT, "sh", &ssid], Some(&input));
 }
 
-/// A saved network's password connect: $1 is its SSID, the password comes
-/// on stdin (password_input). The first of its profiles that takes a PSK
+/// The password connect: $1 is its SSID, the password comes
+/// on stdin (password_input). The first of its saved profiles that takes a PSK
 /// gets it as nmcli's connection editor reads it - `set`, whose own prompt
 /// reads that line, then `save` - and is then activated, as `device wifi
 /// connect <ssid> password <pw>` did: with --ask alone NetworkManager first
@@ -332,8 +329,8 @@ fn connect_with_password(app: &mut App) {
 /// `quit`: at the end of its input it exits without writing the lines it
 /// read to ~/.cache/nmcli-history, which `quit` does. It prints a failure
 /// as "Error: ...", after a BEL for each Ctrl+U on an empty line (readline's
-/// bell, on stderr). A network saved without such a profile (an open one,
-/// say) connects as a new one does.
+/// bell, on stderr). A network without such a profile - a new one, or one
+/// saved as open - goes to nmcli's prompt.
 const SAVED_CONNECT: &str = r#"u=
 for c in $(nmcli -g UUID,TYPE connection show </dev/null | sed -n 's/:802-11-wireless$//p'); do
   [ "$(nmcli -e no -g 802-11-wireless.ssid connection show uuid "$c" </dev/null)" = "$1" ] || continue
