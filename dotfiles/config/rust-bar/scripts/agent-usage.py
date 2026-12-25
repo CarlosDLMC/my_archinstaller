@@ -241,7 +241,7 @@ def hour_of(ts: str):
 
 # Cache format version. Bump when the shape of a scanned file's record
 # changes, so an old cache is discarded rather than misread.
-SCAN_VERSION = 3
+SCAN_VERSION = 4
 
 
 def scan_file(path: Path):
@@ -257,11 +257,18 @@ def scan_file(path: Path):
     the same window afterwards. Keeping the cache window-independent is the
     point - it is keyed on the file's mtime and size, and must not silently
     become wrong when the window moves.
+
+    Each reply is counted once. Claude Code writes a reply as several lines,
+    one per content block, and repeats the same message id and usage on every
+    one of them: adding up the lines made the totals about three times too
+    high. The few replies that are also copied into another transcript (about
+    1% of the total) still count in each file.
     """
+    replies = {}  # message id -> [hour, model, in, out, cr, cc]
     buckets = defaultdict(lambda: [0, 0, 0, 0])  # (hour, model) -> [in, out, cr, cc]
     try:
         with path.open("r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
+            for number, line in enumerate(fh):
                 # Cheap reject before the JSON parse: most lines are not
                 # assistant messages and parsing all of them dominates the scan.
                 if '"usage"' not in line:
@@ -282,13 +289,20 @@ def scan_file(path: Path):
                 model = str(msg.get("model") or "")
                 if not model:
                     continue
-                b = buckets[(hour, model)]
-                b[0] += int(usage.get("input_tokens") or 0)
-                b[1] += int(usage.get("output_tokens") or 0)
-                b[2] += int(usage.get("cache_read_input_tokens") or 0)
-                b[3] += int(usage.get("cache_creation_input_tokens") or 0)
+                counts = [int(usage.get(name) or 0) for name in (
+                    "input_tokens", "output_tokens",
+                    "cache_read_input_tokens", "cache_creation_input_tokens")]
+                # A line without an id counts as a reply of its own. Should
+                # the lines of one reply differ, the highest count is the
+                # complete one.
+                reply = replies.setdefault(
+                    msg.get("id") or number, [hour, model, 0, 0, 0, 0])
+                reply[2:] = map(max, reply[2:], counts)
     except OSError:
         pass
+    for hour, model, *counts in replies.values():
+        b = buckets[(hour, model)]
+        b[:] = [total + count for total, count in zip(b, counts)]
     return {"b": [[h, m] + v for (h, m), v in buckets.items()]}
 
 
